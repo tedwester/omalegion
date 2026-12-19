@@ -62,6 +62,7 @@ def find_device() -> str | None:
 
     info = machine.get_machine()
     family = machine.keyboard_pid_family(info["series"], info["generation"] or 0)
+    candidates = []
     for hidraw in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         try:
             uevent = Path(hidraw, "device", "uevent").read_text().upper()
@@ -73,10 +74,21 @@ def find_device() -> str | None:
             desc = Path(hidraw, "device", "report_descriptor").read_bytes()
             if MARKER not in desc:
                 continue
-            return f"/dev/{Path(hidraw).name}"
+            candidates.append(f"/dev/{Path(hidraw).name}")
         except OSError:
             continue
-    return None
+    if len(candidates) < 2:
+        return candidates[0] if candidates else None
+    # Some machines (e.g. 83F5) expose two matching controllers, and only one
+    # answers Spectrum requests. Probe directly first, then via the helper.
+    for set_report, get_report in ((_direct_set, _direct_get), (_set_report, _get_report)):
+        for node in candidates:
+            if not set_report(node, _req(OP_COMPATIBILITY)):
+                continue
+            resp = get_report(node)
+            if resp is not None and resp[1] == OP_COMPATIBILITY and resp[4] == 0:
+                return node
+    return candidates[0]
 
 
 def get_layout() -> dict:

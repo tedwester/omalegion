@@ -55,13 +55,19 @@ COLORS = {
 ALL_KEY = 0x0065
 
 _last_brightness = 5
+# Resolved controller, keyed by the candidate list so a replug (new hidraw
+# nodes) re-probes while normal panel refreshes reuse the answer.
+_device_cache: tuple[tuple[str, ...], str] | None = None
 
 
 def find_device() -> str | None:
-    from . import layouts, machine
+    from . import machine
+
+    global _device_cache
 
     info = machine.get_machine()
     family = machine.keyboard_pid_family(info["series"], info["generation"] or 0)
+    candidates: list[str] = []
     for hidraw in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         try:
             uevent = Path(hidraw, "device", "uevent").read_text().upper()
@@ -73,10 +79,37 @@ def find_device() -> str | None:
             desc = Path(hidraw, "device", "report_descriptor").read_bytes()
             if MARKER not in desc:
                 continue
-            return f"/dev/{Path(hidraw).name}"
+            candidates.append(f"/dev/{Path(hidraw).name}")
         except OSError:
             continue
-    return None
+
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    key = tuple(candidates)
+    if _device_cache is not None and _device_cache[0] == key:
+        return _device_cache[1]
+
+    def responds(node: str, op: int, valid) -> bool:
+        # _set_report/_get_report try direct ioctls first, then the helper.
+        if not _set_report(node, _req(op)):
+            return False
+        resp = _get_report(node)
+        return resp is not None and resp[1] == op and valid(resp)
+
+    # Several ITE controllers can expose the Spectrum descriptor, but only one
+    # answers Spectrum requests. Require the compatibility check and a
+    # brightness read: the two operations get_state() depends on.
+    for node in candidates:
+        if (responds(node, OP_COMPATIBILITY, lambda r: r[4] == 0)
+                and responds(node, OP_GET_BRIGHTNESS, lambda r: r[4] <= 9)):
+            _device_cache = (key, node)
+            return node
+
+    # No responder: keep the old first-match behaviour, but do not cache a guess.
+    return candidates[0]
 
 
 def get_layout() -> dict:

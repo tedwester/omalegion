@@ -2,8 +2,8 @@
 
 An [Omarchy](https://omarchy.org/) bar widget that adds a Lenovo Legion control
 center to the shell. Click the bar icon to open a panel with overview, power,
-GPU, battery, cooling, input, and lighting controls synced with your laptop
-firmware and Omarchy's battery profile.
+GPU, battery, cooling, input, tuning, lighting, and misc controls synced with
+your laptop firmware and Omarchy's battery profile.
 
 License: [MIT](LICENSE).
 
@@ -24,8 +24,13 @@ The bar and panel logo is from
 
 ### Overview
 
-- Power mode, CPU/GPU temperatures, fan RPM, battery level, and GPU status at
-  a glance.
+- Power mode, CPU temperature and average clock, dual Legion fan RPM (with
+  Full-speed indicator), GPU temperature/mode/wattage, memory usage, root
+  storage usage with NVMe temperature, and battery bar with charge/discharge
+  time estimate.
+- System footer showing load average, uptime, BIOS version, and kernel version.
+- Click the Power Mode, CPU, Fans, GPU, or Battery cards to jump straight to
+  their tab.
 
 ### Input
 
@@ -50,14 +55,18 @@ only shows what is available.
 
 ### GPU
 
-- Hybrid / iGPU-only / Hybrid-auto working modes with the `legion-laptop`
-  module (detection only without it; switching modes may need a reboot).
-- G-Sync status, dGPU deactivate, overclock toggle, and active GPU process
-  list.
+- Hybrid / iGPU-only / Hybrid-auto / Discrete GPU working modes with the
+  `legion-laptop` module and firmware support (detection only without it;
+  switching modes may need a reboot).
+- G-Sync toggle, dGPU deactivate, capability-gated **Firmware GPU overclock**
+  switch (no core/memory clock offsets; requires GPU OC enabled in BIOS), and
+  active GPU process list.
 
 ### Battery
 
 - Charge modes (normal, conservation, rapid charge, overnight).
+- Charge thresholds (`charge_control_start_threshold` /
+  `charge_control_end_threshold` presets, or stop-only when start is absent).
 - Always-on USB charging toggle.
 
 ### Cooling
@@ -66,25 +75,43 @@ only shows what is available.
   module they program the firmware fan curve (your previous curve is
   restored when you switch back to Automatic); without it, fans are
   read-only on most kernels.
-- Adjustable 10-point fan curve with per-point levels and RPM, same
-  model as Legion Toolkit (speeds only; the temperature steps are fixed
-  in firmware). Drag points directly on the graph.
-- Full-speed fans toggle (Custom power mode required).
+- Adjustable firmware fan curve (point count read from the driver; editable on
+  the `level` backend only), same model as Legion Toolkit (speeds only; the
+  temperature steps are fixed in firmware). Drag points directly on the graph.
+- Full-speed fans toggle (Custom power mode required to turn on; can be turned
+  off in any mode).
 - Live thermal sensors and short temperature/fan history charts.
+
+### Tuning
+
+- Capability-gated firmware `cpu_oc` switch (shown only when firmware reports
+  support and a readable status).
+- Read-only display of numeric WMI tuning limits (`PL1`, `PL2`, GPU CTGP/PPAB,
+  and GPU temperature limit) until model-specific bounds are verified.
 
 ### Lighting
 
-- Keyboard backlight on Spectrum (per-key hardware) Legion laptops,
-  detected automatically per machine with its true key layout read live
-  from the device: on/off, brightness, lighting slots (the same slots
-  Fn+Space cycles), firmware effects with speed and direction, static colors,
-  and per-key painting on an annotated layout grid. Aurora Sync can sample
-  the Wayland screen and project it onto the keyboard with its optional
-  dependencies.
+- Spectrum (per-key RGB) keyboards detected automatically with live key layout
+  and state read from firmware: on/off, brightness (1–9), profile slots (same
+  slots `Fn+Space` cycles), firmware effects with friendly names and
+  contextual color/speed/direction controls, live per-key paint preview, and
+  per-key painting on an annotated layout grid (with 1-zone and 24-zone layout
+  handling).
+- 4-zone RGB preset support and white keyboard backlight level controls on
+  non-Spectrum Lenovo keyboards.
+- Lid logo backlight toggle when supported by hardware.
+- Optional **Aurora Sync** to sample the Wayland screen and project colors onto
+  the keyboard (requires `grim` and Python `Pillow`; hidden on unsupported
+  keyboards).
+- Lighting tab changes apply silently without flashing the top notification
+  banner.
 
 ### Misc
 
 - Monochrome bar icon toggle.
+- **Requirements** diagnostic showing which Linux kernel drivers are loaded
+  (`legion_laptop`, `ideapad_laptop`, `lenovo_wmi_gamezone`,
+  `lenovo_wmi_other`).
 - Passwordless hardware control: one-time setup (one password prompt) that
   installs a restricted sudo rule so every hardware setting applies without
   further prompts. The sudo rule is per-user and limited to the bundled
@@ -150,8 +177,8 @@ omarchy plugin enable tedwester.legion --section right
 ## Usage
 
 - Click the Legion icon on the bar to open or close the panel.
-- Switch tabs: Overview, Power, GPU, Battery, Cooling, Input, Lighting,
-  Misc (`Tab` and `Shift+Tab` cycle through them).
+- Switch tabs: Overview, Power, GPU, Battery, Cooling, Input, Tuning,
+  Lighting, Misc (`Tab` and `Shift+Tab` cycle through them).
 - The panel updates live on audio and power-supply events and re-checks
   sensors every 10 seconds. Press `R` to refresh immediately.
 - Without the passwordless setup in Misc, changes that write to system
@@ -179,8 +206,11 @@ if you no longer want the stored data.
 - `~/.config/omarchy/legion_history.json` for short in-panel temperature and
   fan charts.
 - `~/.config/omarchy/legion_state.json` for panel state (for example
-  GPU overclock, overnight charging, touchpad and fan settings, the saved
-  fan curve, and keyboard lighting preferences).
+  overnight charging, touchpad and fan settings, the saved fan curve, and
+  keyboard/logo lighting state), plus lock files in the same directory
+  (`legion_engine.lock`, `legion_state.lock`, `legion_history.lock`).
+- `~/.local/state/omarchy/legion_aurora.pid` and `legion_aurora.log` when
+  Aurora Sync is running.
 - `~/.local/state/omarchy/powerprofiles/ac` and `.../battery` to remember
   the chosen battery profile per power source, like Omarchy's own panel.
 - Only via the optional passwordless setup in Misc (one password prompt):

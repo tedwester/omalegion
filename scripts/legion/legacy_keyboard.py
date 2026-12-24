@@ -2,7 +2,7 @@
 
 LLT's RGBKeyboardBacklightController drives ITE 048D:C9xx keyboards with a
 33-byte feature report (header CC 16). This module reproduces its state
-format and its four presets. White-backlight-only Lenovo keyboards are
+format and its four presets. White-backlight-only Legion/LOQ keyboards are
 handled through the Linux LED class, like LLT's WhiteKeyboard* features.
 """
 

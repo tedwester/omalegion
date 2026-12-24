@@ -5,7 +5,7 @@
   "version": "1.4.2",
   "author": "tedwester",
   "license": "MIT",
-  "description": "Lenovo Legion control center for Omarchy. Power modes synced with the laptop and battery panel, GPU and display controls, battery charge modes, firmware fan curves, per-key keyboard lighting, input controls, and cooling.",
+  "description": "Lenovo Legion and LOQ control center for Omarchy. Power modes synced with the laptop and battery panel, GPU and display controls, battery charge modes and thresholds, firmware fan curves, per-key keyboard lighting, input controls, tuning, and cooling.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,10 +14,11 @@
   },
   "barWidget": {
     "displayName": "Legion Toolkit",
-    "description": "Lenovo Legion power, GPU, battery, cooling, input, and lighting controls.",
+    "description": "Lenovo Legion and LOQ power, GPU, battery, cooling, input, tuning, and lighting controls.",
     "category": "System",
     "aliases": [
       "legion",
+      "loq",
       "lenovo",
       "power",
       "fan",

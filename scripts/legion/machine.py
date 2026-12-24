@@ -21,20 +21,11 @@ MACHINE_TYPES = {
     "83RU": "legion-pro-7", "83F5": "legion-pro-7", "83DE": "legion-pro-7",
     "82WR": "legion-pro-7", "82WQ": "legion-pro-7", "82WS": "legion-pro-7",
     "83G0": "legion-9", "83EY": "legion-9",
-    "83E1": "legion-go",
 }
 
 MODEL_KEYWORDS = (
     ("loq", "loq"),
-    ("ideapad gaming", "ideapad-gaming"),
-    ("ideapad", "ideapad"),
-    ("xiaoxin", "ideapad"),
-    ("yoga", "yoga"),
-    ("lenovo slim", "lenovo-slim"),
-    ("thinkbook", "thinkbook"),
-    ("legion", "legion-legacy"),
-    ("motorola", "motorola"),
-    ("motobook", "motorola"),
+    ("legion", "legion"),
 )
 
 # LLT SpectrumKeyboardBacklightController.Is24ZoneKeyboard machine list.
@@ -126,6 +117,7 @@ def get_machine() -> dict:
         "bios_date": read("bios_date"),
         "machine_type": mtm,
         "series": series_name,
+        "supported": series_name != "unknown",
         "generation": gen,
         "keyboard_24zone": mtm in KEYBOARD_24ZONE_TYPES,
     }

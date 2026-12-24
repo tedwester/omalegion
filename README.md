@@ -1,9 +1,9 @@
 # Legion Toolkit
 
-An [Omarchy](https://omarchy.org/) bar widget that adds a Lenovo Legion control
-center to the shell. Click the bar icon to open a panel with overview, power,
-GPU, battery, cooling, input, tuning, lighting, and misc controls synced with
-your laptop firmware and Omarchy's battery profile.
+An [Omarchy](https://omarchy.org/) bar widget that adds a Lenovo Legion and LOQ
+control center to the shell. Click the bar icon to open a panel with overview,
+power, GPU, battery, cooling, input, tuning, lighting, and misc controls synced
+with your laptop firmware and Omarchy's battery profile.
 
 License: [MIT](LICENSE).
 
@@ -98,7 +98,7 @@ only shows what is available.
   per-key painting on an annotated layout grid (with 1-zone and 24-zone layout
   handling).
 - 4-zone RGB preset support and white keyboard backlight level controls on
-  non-Spectrum Lenovo keyboards.
+  non-Spectrum Legion and LOQ keyboards.
 - Lid logo backlight toggle when supported by hardware.
 - Optional **Aurora Sync** to sample the Wayland screen and project colors onto
   the keyboard (requires `grim` and Python `Pillow`; hidden on unsupported
@@ -124,11 +124,10 @@ only shows what is available.
 ## Requirements
 
 - Omarchy 4 (Quattro) or newer with the current shell plugin API.
-- A Lenovo Legion or LOQ laptop with Linux sysfs support
-  (`lenovo-wmi-gamezone` or equivalent `platform_profile` interface).
-  Other Lenovo laptops (Yoga, IdeaPad) work with graceful degradation:
-  monitoring, battery, and input controls function while Legion-only
-  firmware features hide themselves.
+- **Lenovo Legion or LOQ laptop** with Linux sysfs support
+  (`lenovo-wmi-gamezone` or equivalent `platform_profile` interface). Only
+  Lenovo Legion and LOQ laptops are supported; other Lenovo models (IdeaPad,
+  Yoga, ThinkBook, etc.) are not supported.
 - `python3` on `PATH` (used by the bundled hardware engine).
 - `pkexec` (PolicyKit) for system writes when direct writes are not
   permitted, and `sudo` for the optional passwordless setup in Misc.

@@ -1,7 +1,7 @@
 """Hardware feature modules for the Legion Toolkit Omarchy plugin.
 
 Every module exposes get_* / set_* pairs and reports unavailable hardware
-instead of raising, so the same plugin works across Lenovo model families.
+instead of raising, so the same plugin works across Legion and LOQ models.
 """
 
 from .aurora import start as aurora_start, status as aurora_status, stop as aurora_stop

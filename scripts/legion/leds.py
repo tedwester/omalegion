@@ -1,4 +1,4 @@
-"""Sysfs LED controls for Lenovo laptops.
+"""Sysfs LED controls for Lenovo Legion and LOQ laptops.
 
 LLT exposes these through Windows WMI/Lenovo Lighting; Linux exposes the
 same hardware as LED class devices. All lookups are by name pattern and
@@ -119,7 +119,7 @@ def set_panel_logo_backlight(enabled: bool) -> dict:
 
 
 def keyboard_backlight() -> dict:
-    """White backlight on non-Spectrum Lenovo keyboards (LLT WhiteKeyboard*)."""
+    """White backlight on non-Spectrum Legion/LOQ keyboards (LLT WhiteKeyboard*)."""
     led = _find("*kbd_backlight*")
     if led is None:
         return {"available": False, "level": None, "max": None}

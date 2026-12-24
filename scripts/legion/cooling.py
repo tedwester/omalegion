@@ -155,7 +155,7 @@ def _legion_write_curve(hwmon: Path, points: list[int], channels: list[int]) -> 
 def _legion_fans(hwmon: Path) -> list[dict]:
     fans = []
     st = plugin_state.load()
-    manual = bool(st.get("fan_manual"))
+    manual = bool(st.get("fan_manual")) and is_custom_mode()
     for index in (1, 2):
         fan_input = hwmon / f"fan{index}_input"
         if not fan_input.exists():
@@ -249,8 +249,9 @@ def _custom_mode_required() -> dict | None:
 
 def get_fullspeed() -> dict:
     if not LEGION_FULLSPEED.exists():
-        return {"available": False, "enabled": False}
-    return {"available": True, "enabled": read_text(LEGION_FULLSPEED) == "1"}
+        return {"available": False, "enabled": False, "active": False}
+    enabled = read_text(LEGION_FULLSPEED) == "1"
+    return {"available": True, "enabled": enabled, "active": enabled and is_custom_mode()}
 
 
 def set_fullspeed(enabled: bool) -> dict:

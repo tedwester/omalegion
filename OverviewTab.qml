@@ -30,16 +30,19 @@ Column {
       if (list[i].hwmon_name === "legion" && list[i].rpm !== undefined && list[i].rpm !== null)
         legionFans.push(list[i].rpm)
     }
-    if (legionFans.length >= 2) return legionFans[0] + " / " + legionFans[1] + " RPM"
+    if (legionFans.length >= 2) return "F1 " + legionFans[0] + " · F2 " + legionFans[1]
     if (legionFans.length === 1) return legionFans[0] + " RPM"
     if (fans.rpm !== undefined && fans.rpm !== null) return fans.rpm + " RPM"
     return "--"
   }
 
+  readonly property bool fullspeedActive: !!(fans.fullspeed && fans.fullspeed.active === true)
+
   readonly property string fanSubtitle: {
     var parts = []
-    if (fans.fullspeed && fans.fullspeed.enabled === true) parts.push("Full-speed")
+    if (root.fullspeedActive) parts.push("Full-speed")
     else if (fans.mode) parts.push(fans.mode.charAt(0).toUpperCase() + fans.mode.slice(1))
+    parts.push("RPM")
     return parts.join(" · ")
   }
 
@@ -139,7 +142,7 @@ Column {
       fontFamily: root.fontFamily
       label: "Fans"
       value: root.fanSummary
-      valueColor: (fans.fullspeed && fans.fullspeed.enabled === true) ? root.accentColor : root.foreground
+      valueColor: root.fullspeedActive ? root.accentColor : root.foreground
       subtitle: root.fanSubtitle
       MouseArea {
         anchors.fill: parent

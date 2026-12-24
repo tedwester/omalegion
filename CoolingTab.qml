@@ -225,7 +225,9 @@ Column {
     fontFamily: root.fontFamily
     title: "Full-speed fans"
     description: root.fullspeed.enabled === true
-      ? "Run both fans at maximum. Can be turned off at any time."
+      ? (root.power.is_custom === true
+        ? "Running both fans at maximum. Can be turned off at any time."
+        : "Armed for Custom mode (not active in current mode). Toggle off to clear.")
       : "Requires Custom power mode to turn on."
     checked: root.fullspeed.enabled === true
     enabled: root.power.is_custom === true || root.fullspeed.enabled === true

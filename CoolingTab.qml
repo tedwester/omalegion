@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Column {
@@ -11,7 +12,7 @@ Column {
   property color foreground
   property color dim
   property color urgent
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily
   property var run
 
@@ -19,6 +20,7 @@ Column {
   readonly property var fullspeed: fans.fullspeed || ({})
   readonly property var curve: fans.curve || ({})
   readonly property var curvePoints: curve.points || []
+  readonly property bool curveEditable: curve.editable === true && power.is_custom === true
   readonly property var thermals: d && d.thermals ? d.thermals : ({})
   readonly property var history: d && d.history ? d.history : ({})
   readonly property var power: d && d.power ? d.power : ({})
@@ -52,13 +54,13 @@ Column {
             var f = fanList[i]
             items.push({
               label: fanList.length > 1 ? ("Fan " + (f.index || (i + 1))) : "Fan",
-              value: f.rpm ? f.rpm + " RPM" : "--",
+              value: f.rpm !== undefined && f.rpm !== null ? f.rpm + " RPM" : "--",
               temp: 0,
               subtitle: f.hwmon_name || ""
             })
           }
         } else {
-          items.push({ label: "Fan", value: fans.rpm ? fans.rpm + " RPM" : "--", temp: 0, subtitle: fans.hwmon_name || fans.mode || "" })
+          items.push({ label: "Fan", value: fans.rpm !== undefined && fans.rpm !== null ? fans.rpm + " RPM" : "--", temp: 0, subtitle: fans.hwmon_name || fans.mode || "" })
         }
         return items
       }
@@ -135,7 +137,7 @@ Column {
             ctx.stroke()
           }
 
-          draw(temps, Color.accent.toString(), 30, 60)
+          draw(temps, root.accentColor.toString(), 30, 60)
           draw(fans, "rgba(255,255,255,0.45)", 0, 5000)
         }
       }
@@ -222,11 +224,11 @@ Column {
     accentColor: root.accentColor
     fontFamily: root.fontFamily
     title: "Full-speed fans"
-    description: root.power.is_custom === true
-      ? "Run both fans at maximum."
-      : "Requires Custom power mode."
+    description: root.fullspeed.enabled === true
+      ? "Run both fans at maximum. Can be turned off at any time."
+      : "Requires Custom power mode to turn on."
     checked: root.fullspeed.enabled === true
-    enabled: root.power.is_custom === true
+    enabled: root.power.is_custom === true || root.fullspeed.enabled === true
     onToggled: root.run(["--set-fullspeed", root.fullspeed.enabled ? "0" : "1"])
   }
 
@@ -244,22 +246,11 @@ Column {
     textFormat: Text.PlainText
     width: parent.width
     visible: root.curve.available === true
-    text: root.power.is_custom === true
-      ? "Per-point fan speeds. Tap − / + to adjust."
-      : "Switch to Custom power mode to edit the curve."
-    color: root.dim
-    font.family: root.fontFamily
-    font.pixelSize: Style.font.caption
-    wrapMode: Text.Wrap
-  }
-
-  Text {
-    textFormat: Text.PlainText
-    width: parent.width
-    visible: root.curve.available === true
-    text: root.power.is_custom === true
-      ? "Drag points on the graph to reshape the curve."
-      : "Switch to Custom power mode to edit the curve."
+    text: root.curve.reason && root.curve.reason !== ""
+      ? root.curve.reason
+      : (root.curveEditable
+        ? "Drag points on the graph to reshape the curve."
+        : "Switch to Custom power mode to edit the curve.")
     color: root.dim
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
@@ -274,7 +265,7 @@ Column {
     color: Style.hoverFillFor(root.foreground, root.foreground)
     borderSpec: Border.controlSpec("normal", root.dim, root.accentColor)
     radius: Style.cornerRadius
-    opacity: root.power.is_custom === true ? 1 : 0.55
+    opacity: root.curveEditable ? 1 : 0.55
 
     property int editIndex: -1
     property int pendingIndex: -1
@@ -282,7 +273,8 @@ Column {
 
     function pointX(i, w) {
       var pad = Style.space(16)
-      return pad + (i / 9) * Math.max(1, w - pad * 2)
+      var last = Math.max(1, root.curvePoints.length - 1)
+      return pad + (i / last) * Math.max(1, w - pad * 2)
     }
 
     function pointY(l, h) {
@@ -292,8 +284,9 @@ Column {
 
     function indexAt(x, w) {
       var pad = Style.space(16)
-      var step = Math.max(1, (w - pad * 2) / 9)
-      return Math.max(1, Math.min(10, Math.round((x - pad) / step) + 1))
+      var count = Math.max(1, root.curvePoints.length)
+      var step = Math.max(1, (w - pad * 2) / Math.max(1, count - 1))
+      return Math.max(1, Math.min(count, Math.round((x - pad) / step) + 1))
     }
 
     function levelAt(y, h) {
@@ -342,7 +335,7 @@ Column {
           ctx.fillText("L" + g, 2, gy - 2)
         }
 
-        ctx.strokeStyle = Color.accent.toString()
+        ctx.strokeStyle = root.accentColor.toString()
         ctx.lineWidth = 2
         ctx.beginPath()
         for (var i = 0; i < pts.length; i++) {
@@ -357,7 +350,7 @@ Column {
           var dx = curveSurface.pointX(j, w)
           var dy = curveSurface.pointY(pts[j].level, h)
           var selected = curveSurface.editIndex === pts[j].index
-          ctx.fillStyle = selected ? Color.accent.toString() : "rgba(255,255,255,0.75)"
+          ctx.fillStyle = selected ? root.accentColor.toString() : root.foreground.toString()
           ctx.beginPath()
           ctx.arc(dx, dy, selected ? 5 : 3.5, 0, Math.PI * 2)
           ctx.fill()
@@ -395,11 +388,13 @@ Column {
 
     MouseArea {
       anchors.fill: parent
-      enabled: root.power.is_custom === true
-      cursorShape: Qt.PointingHandCursor
+      enabled: root.curveEditable
+      cursorShape: root.curveEditable ? Qt.PointingHandCursor : Qt.ArrowCursor
       onPressed: function(mouse) {
-        var idx = curveSurface.indexAt(mouse.x, curveCanvas.width)
-        var lvl = curveSurface.levelAt(mouse.y, curveCanvas.height - Style.space(18))
+        var lx = mouse.x - Style.space(8)
+        var ly = mouse.y - Style.space(8)
+        var idx = curveSurface.indexAt(lx, curveCanvas.width)
+        var lvl = curveSurface.levelAt(ly, curveCanvas.height - Style.space(18))
         curveSurface.editIndex = idx
         curveCanvas.requestPaint()
         curveSurface.pushPoint(idx, lvl)
@@ -407,8 +402,10 @@ Column {
       }
       onPositionChanged: function(mouse) {
         if (!pressed) return
-        var idx = curveSurface.indexAt(mouse.x, curveCanvas.width)
-        var lvl = curveSurface.levelAt(mouse.y, curveCanvas.height - Style.space(18))
+        var lx = mouse.x - Style.space(8)
+        var ly = mouse.y - Style.space(8)
+        var idx = curveSurface.indexAt(lx, curveCanvas.width)
+        var lvl = curveSurface.levelAt(ly, curveCanvas.height - Style.space(18))
         curveSurface.editIndex = idx
         curveCanvas.requestPaint()
         curveSurface.pushPoint(idx, lvl)
@@ -503,29 +500,13 @@ Column {
         maximumLineCount: 2
       }
 
-      BorderSurface {
-        implicitWidth: installText.implicitWidth + Style.space(14)
-        implicitHeight: installText.implicitHeight + Style.space(8)
-        radius: Style.cornerRadius
-        color: "transparent"
-        borderSpec: Border.controlSpec("normal", root.dim, root.accentColor)
-
-        Text {
-          id: installText
-          textFormat: Text.PlainText
-          anchors.centerIn: parent
-          text: "Install legion-laptop"
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: true
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.installLegionModule()
-        }
+      ChipButton {
+        label: "Install legion-laptop"
+        foreground: root.foreground
+        dim: root.dim
+        accentColor: root.accentColor
+        fontFamily: root.fontFamily
+        onClicked: root.installLegionModule()
       }
     }
   }

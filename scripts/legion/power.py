@@ -83,14 +83,18 @@ PROFILE_META = {
     },
 }
 
-def _firmware_attr_base() -> Path | None:
-    for base in sorted(Path("/sys/class/firmware-attributes").glob("*")):
-        if (base / "attributes").is_dir():
-            return base / "attributes"
+def _firmware_attr_bases() -> list[Path]:
+    return [base / "attributes"
+            for base in sorted(Path("/sys/class/firmware-attributes").glob("*"))
+            if (base / "attributes").is_dir()]
+
+
+def _ppt_path(name: str) -> Path | None:
+    for base in _firmware_attr_bases():
+        path = base / name / "current_value"
+        if path.is_file():
+            return path
     return None
-
-
-FIRMWARE_ATTR = _firmware_attr_base() or Path("/sys/class/firmware-attributes/lenovo-wmi-other-0/attributes")
 
 CUSTOM_NEEDS_MODULE = (
     "Custom mode needs the legion-laptop kernel module on this firmware."
@@ -109,12 +113,21 @@ def _legion_profile_node() -> Path | None:
     return None
 
 
+def _profile_node() -> Path | None:
+    """One selected provider for reads, writes, choices and verification."""
+    return _legion_profile_node() or (PLATFORM_PROFILE if PLATFORM_PROFILE.exists() else None)
+
+
+def _current_profile() -> str | None:
+    node = _profile_node()
+    return read_text(node) if node else None
+
+
 def _choices() -> list[str]:
-    node = _legion_profile_node()
-    if node is not None:
-        raw = read_text(node.parent / "choices")
-        if raw:
-            return raw.split()
+    node = _profile_node()
+    raw = read_text(node.parent / "choices") if node else None
+    if raw:
+        return raw.split()
     raw = read_text(PLATFORM_CHOICES)
     if raw:
         return raw.split()
@@ -122,19 +135,27 @@ def _choices() -> list[str]:
 
 
 def _write_profile(profile: str) -> dict:
-    node = _legion_profile_node()
-    if node is not None:
-        result = safe_write(node, profile)
-        if result["status"] == "success":
-            return result
-    return safe_write(PLATFORM_PROFILE, profile)
+    node = _profile_node()
+    if node is None:
+        return {"status": "error", "message": "No platform_profile provider available"}
+    return safe_write(node, profile)
 
 
 def _ac_connected() -> bool:
-    for ac in Path("/sys/class/power_supply").glob("AC*"):
-        if read_text(ac / "online") == "1":
+    """True when any AC/USB-PD supply reports online."""
+    for supply in sorted(Path("/sys/class/power_supply").iterdir()):
+        try:
+            if (supply / "type").read_text().strip() != "Mains":
+                continue
+        except OSError:
+            continue
+        if read_text(supply / "online") == "1":
             return True
     return False
+
+
+def ac_connected() -> bool:
+    return _ac_connected()
 
 
 def _get_ppd() -> str | None:
@@ -223,23 +244,23 @@ def _sync_legion_from_ppd(ppd: str) -> str | None:
     target = PPD_TO_PROFILE.get(ppd)
     if not target or target not in _choices():
         return None
-    current = read_text(PLATFORM_PROFILE)
+    current = _current_profile()
     if current == target:
         return target
     if current == "max-power" and ppd == "performance":
         return current
     result = _write_profile(target)
-    if result["status"] == "success" and read_text(PLATFORM_PROFILE) == target:
+    if result["status"] == "success" and _current_profile() == target:
         return target
     return None
 
 
 def sync_power_profiles() -> dict:
     info = {"synced": False, "direction": None}
-    if not PLATFORM_PROFILE.exists():
+    if _profile_node() is None:
         return info
 
-    profile = read_text(PLATFORM_PROFILE)
+    profile = _current_profile()
     if not profile:
         return info
 
@@ -255,7 +276,7 @@ def sync_power_profiles() -> dict:
     if profile != "custom" and ppd and not aligned:
         if ppd_changed and not profile_changed:
             if _sync_legion_from_ppd(ppd):
-                profile = read_text(PLATFORM_PROFILE) or profile
+                profile = _current_profile() or profile
                 info = {"synced": True, "direction": "ppd_to_legion"}
         elif profile_changed and not ppd_changed:
             expected = _expected_ppd(profile)
@@ -268,20 +289,19 @@ def sync_power_profiles() -> dict:
                 _sync_omarchy_ppd(profile)
                 info = {"synced": True, "direction": "legion_to_ppd"}
 
-    st["last_platform_profile"] = read_text(PLATFORM_PROFILE) or profile
-    st["last_ppd"] = _get_ppd()
-    plugin_state.save(st)
+    plugin_state.update({"last_platform_profile": _current_profile() or profile,
+                         "last_ppd": _get_ppd()})
     return info
 
 
 def is_custom_mode() -> bool:
-    return read_text(PLATFORM_PROFILE) == "custom"
+    return _current_profile() == "custom"
 
 
 def get_power() -> dict:
     sync_power_profiles()
 
-    raw = read_text(PLATFORM_PROFILE) or "unknown"
+    raw = _current_profile() or "unknown"
     choices = _choices()
     meta = PROFILE_META.get(raw, {
         "id": raw,
@@ -325,7 +345,7 @@ def get_power() -> dict:
         "ppd_label": effective_ppd.replace("-", " ").title() if effective_ppd else None,
         "ppd_in_sync": ppd_in_sync,
         "ac_connected": ac,
-        "source": "platform_profile" if PLATFORM_PROFILE.exists() else "none",
+        "source": "platform_profile" if _profile_node() is not None else "none",
         "available_modes": modes,
         "custom": get_custom_limits(),
         "is_custom": raw == "custom",
@@ -337,7 +357,7 @@ def set_power(mode: str) -> dict:
     profile = _normalize_mode(mode)
     if not profile:
         return {"status": "error", "message": f"Unknown power mode: {mode}"}
-    if not PLATFORM_PROFILE.exists():
+    if _profile_node() is None:
         return {"status": "error", "message": "platform_profile is not available"}
     if profile not in _choices():
         return {"status": "error", "message": f"{profile} is not supported on this BIOS"}
@@ -351,27 +371,21 @@ def set_power(mode: str) -> dict:
 
     # Firmware first: only sync PPD after the firmware write succeeds, so a
     # failed firmware write never leaves PPD pointing at a mode we are not in.
-    current = read_text(PLATFORM_PROFILE)
+    current = _current_profile()
     if current == profile:
         if meta.get("ppd"):
             _sync_omarchy_ppd(profile)
-        st = plugin_state.load()
-        st["last_platform_profile"] = profile
-        st["last_ppd"] = _get_ppd()
-        plugin_state.save(st)
+        plugin_state.update({"last_platform_profile": profile, "last_ppd": _get_ppd()})
         return {"status": "success", "mode": meta.get("label", profile), "profile": profile, "method": "ppd"}
 
     result = _write_profile(profile)
-    final = read_text(PLATFORM_PROFILE)
+    final = _current_profile()
     if result["status"] == "success" and final == profile:
         if meta.get("ppd"):
             _sync_omarchy_ppd(profile)
         result["mode"] = meta.get("label", profile)
         result["profile"] = profile
-        st = plugin_state.load()
-        st["last_platform_profile"] = profile
-        st["last_ppd"] = _get_ppd()
-        plugin_state.save(st)
+        plugin_state.update({"last_platform_profile": profile, "last_ppd": _get_ppd()})
         return result
 
     # The sysfs write succeeded but firmware did not land on the target
@@ -384,17 +398,14 @@ def set_power(mode: str) -> dict:
         time.sleep(0.6)
         result = _write_profile(profile)
         time.sleep(0.2)
-        final = read_text(PLATFORM_PROFILE)
+        final = _current_profile()
         if result["status"] == "success" and final == profile:
             if meta.get("ppd"):
                 _sync_omarchy_ppd(profile)
             result["mode"] = meta.get("label", profile)
             result["profile"] = profile
             result["method"] = "via-intermediate"
-            st = plugin_state.load()
-            st["last_platform_profile"] = profile
-            st["last_ppd"] = _get_ppd()
-            plugin_state.save(st)
+            plugin_state.update({"last_platform_profile": profile, "last_ppd": _get_ppd()})
             return result
 
     if profile == "custom" and _legion_profile_node() is None:
@@ -404,10 +415,7 @@ def set_power(mode: str) -> dict:
         if meta.get("ppd"):
             _sync_omarchy_ppd(profile)
         current_meta = PROFILE_META.get(current, {})
-        st = plugin_state.load()
-        st["last_platform_profile"] = current
-        st["last_ppd"] = _get_ppd()
-        plugin_state.save(st)
+        plugin_state.update({"last_platform_profile": current, "last_ppd": _get_ppd()})
         return {
             "status": "success",
             "mode": current_meta.get("label", current),
@@ -423,10 +431,11 @@ def set_power(mode: str) -> dict:
 
 
 def _ppt_attr(name: str) -> dict | None:
-    base = FIRMWARE_ATTR / name
-    if not (base / "current_value").exists():
+    path = _ppt_path(name)
+    if path is None:
         return None
-    current = read_text(base / "current_value")
+    base = path.parent
+    current = read_text(path)
     default = read_text(base / "default_value")
     minimum = read_text(base / "min_value")
     maximum = read_text(base / "max_value")
@@ -450,7 +459,7 @@ def _ppt_attr(name: str) -> dict | None:
 
 def get_custom_limits() -> dict:
     return {
-        "available": (FIRMWARE_ATTR / "ppt_pl1_spl" / "current_value").exists(),
+        "available": _ppt_path("ppt_pl1_spl") is not None,
         "pl1": _ppt_attr("ppt_pl1_spl"),
         "pl2": _ppt_attr("ppt_pl2_sppt"),
     }
@@ -460,10 +469,18 @@ def set_ppt(attr: str, value: str) -> dict:
     allowed = {"ppt_pl1_spl", "ppt_pl2_sppt"}
     if attr not in allowed:
         return {"status": "error", "message": f"Unknown PPT attribute: {attr}"}
+    path = _ppt_path(attr)
+    meta = _ppt_attr(attr)
+    if path is None or meta is None:
+        return {"status": "error", "message": "Custom TDP is not exposed on this firmware"}
     try:
         watts = int(str(value).strip())
     except (TypeError, ValueError):
         return {"status": "error", "message": f"Bad PPT value: {value}"}
+    if meta["min"] is not None and meta["max"] is not None:
+        if not meta["min"] <= watts <= meta["max"]:
+            return {"status": "error",
+                    "message": f"{meta['label']} must be {meta['min']}-{meta['max']} W"}
     if not _ac_connected():
         return {"status": "error", "message": "Custom TDP requires AC power."}
     if not is_custom_mode():
@@ -475,11 +492,12 @@ def set_ppt(attr: str, value: str) -> dict:
                 "status": "error",
                 "message": "Switch to Custom power mode before adjusting TDP limits.",
             }
-    path = FIRMWARE_ATTR / attr / "current_value"
-    if not path.exists():
-        return {"status": "error", "message": "Custom TDP is not exposed on this firmware"}
     result = safe_write(path, str(watts))
     if result["status"] == "success":
+        actual = read_text(path)
+        if actual != str(watts):
+            return {"status": "error",
+                    "message": f"Firmware stayed at {actual or 'unknown'} W instead of {watts} W"}
         result["ppt"] = attr
         result["watts"] = watts
         return result

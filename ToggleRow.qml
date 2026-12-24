@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BorderSurface {
@@ -8,16 +9,15 @@ BorderSurface {
   property string title: ""
   property string description: ""
   property bool checked: false
-  property bool enabled: true
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property color dim: Qt.darker(foreground, 1.45)
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily: Style.font.family
 
   signal toggled
 
   width: parent ? parent.width : implicitWidth
-  implicitHeight: row.implicitHeight + Style.space(12)
+  implicitHeight: row.implicitHeight + Style.space(16)
   color: Style.hoverFillFor(foreground, foreground)
   borderSpec: Border.controlSpec("normal", dim, accentColor)
   radius: Style.cornerRadius

@@ -3,10 +3,13 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import state as plugin_state
+from . import charge_threshold, state as plugin_state
 from .sysfs import first_existing, ideapad_dir, read_text, safe_write
 
 IDEAPAD = ideapad_dir()
+LEGION_BASE = Path("/sys/devices/platform/legion")
+RAPIDCHARGE = LEGION_BASE / "rapidcharge"
+CONSERVATION = LEGION_BASE / "battery_conservation"
 NIGHT_START, NIGHT_END = 22, 7
 
 BATTERY_MODES = {
@@ -64,18 +67,54 @@ def _is_night(hour: int | None = None) -> bool:
     return hour >= NIGHT_START or hour < NIGHT_END
 
 
+def _charge_type_state() -> tuple[str | None, list[str]]:
+    """Discover charge mode across charge_types, legion-laptop, ideapad_acpi."""
+    path = _charge_types_path()
+    current, choices = _parse_charge_types(read_text(path) if path else None)
+    if current:
+        return current, choices
+
+    # legion-laptop exposes two mutually exclusive boolean attributes.
+    legion_choices = []
+    if CONSERVATION.exists() and read_text(CONSERVATION) in ("0", "1"):
+        legion_choices.append("Long_Life")
+    if RAPIDCHARGE.exists() and read_text(RAPIDCHARGE) in ("0", "1"):
+        legion_choices.append("Fast")
+    if legion_choices:
+        if read_text(RAPIDCHARGE) == "1":
+            return "Fast", ["Fast", "Standard", "Long_Life"]
+        if read_text(CONSERVATION) == "1":
+            return "Long_Life", ["Fast", "Standard", "Long_Life"]
+        return "Standard", ["Fast", "Standard", "Long_Life"]
+
+    if IDEAPAD.exists() and (IDEAPAD / "conservation_mode").is_file():
+        raw = read_text(IDEAPAD / "conservation_mode")
+        if raw in ("0", "1"):
+            return ("Long_Life" if raw == "1" else "Standard"), ["Standard", "Long_Life"]
+    return None, []
+
+
 def _write_charge_type(sysfs_name: str) -> dict:
+    """Write a charge mode and verify readback (LLT BatteryFeature behavior)."""
     path = _charge_types_path()
     if path:
         result = safe_write(path, sysfs_name)
         if result["status"] == "success":
             return result
-
-    if IDEAPAD.exists() and sysfs_name in ("Standard", "Long_Life"):
-        result = safe_write(IDEAPAD / "conservation_mode", "1" if sysfs_name == "Long_Life" else "0")
+    if sysfs_name == "Fast" and RAPIDCHARGE.exists():
+        result = safe_write(RAPIDCHARGE, "1")
         if result["status"] == "success":
             return result
-
+    if sysfs_name == "Long_Life" and CONSERVATION.exists():
+        # The driver clears rapid charge before enabling conservation.
+        return safe_write(CONSERVATION, "1")
+    if sysfs_name == "Standard" and RAPIDCHARGE.exists() and CONSERVATION.exists():
+        result = safe_write(CONSERVATION, "0")
+        if result["status"] != "success":
+            return result
+        return safe_write(RAPIDCHARGE, "0")
+    if IDEAPAD.exists() and sysfs_name in ("Standard", "Long_Life"):
+        return safe_write(IDEAPAD / "conservation_mode", "1" if sysfs_name == "Long_Life" else "0")
     return {"status": "error", "message": "No battery charge-type interface found"}
 
 
@@ -83,10 +122,10 @@ def apply_overnight_policy(current_sysfs: str | None) -> str | None:
     st = plugin_state.load()
     if not st.get("overnight"):
         if st.get("overnight_hold_applied") and current_sysfs == "Long_Life":
-            _write_charge_type("Standard")
-            st["overnight_hold_applied"] = False
-            plugin_state.save(st)
-            return "Standard"
+            result = _write_charge_type("Standard")
+            if result["status"] == "success" and _charge_type_state()[0] == "Standard":
+                plugin_state.update({"overnight_hold_applied": False})
+                return "Standard"
         return None
 
     if current_sysfs == "Fast":
@@ -94,17 +133,18 @@ def apply_overnight_policy(current_sysfs: str | None) -> str | None:
 
     if _is_night():
         if current_sysfs != "Long_Life":
-            _write_charge_type("Long_Life")
-            st["overnight_hold_applied"] = True
-            plugin_state.save(st)
-            return "Long_Life"
+            result = _write_charge_type("Long_Life")
+            if result["status"] == "success" and _charge_type_state()[0] == "Long_Life":
+                # Only claim ownership when we actually changed the mode.
+                plugin_state.update({"overnight_hold_applied": current_sysfs != "Long_Life"})
+                return "Long_Life"
         return None
 
     if st.get("overnight_hold_applied") and current_sysfs == "Long_Life":
-        _write_charge_type("Standard")
-        st["overnight_hold_applied"] = False
-        plugin_state.save(st)
-        return "Standard"
+        result = _write_charge_type("Standard")
+        if result["status"] == "success" and _charge_type_state()[0] == "Standard":
+            plugin_state.update({"overnight_hold_applied": False})
+            return "Standard"
     return None
 
 
@@ -129,6 +169,7 @@ def get_battery() -> dict:
         "power_now_w": None,
         "model": None,
         "manufacturer": None,
+        "thresholds": charge_threshold.get_thresholds(),
     }
 
     bat_dir = _bat_dir()
@@ -164,38 +205,25 @@ def get_battery() -> dict:
         power = read_text(bat_dir / "power_now")
         bat["power_now_w"] = round(int(power) / 1_000_000, 2) if power and power.isdigit() else None
 
-    for ac in Path("/sys/class/power_supply").glob("AC*"):
-        bat["ac_connected"] = read_text(ac / "online") == "1"
-        break
+    from .power import ac_connected
+    bat["ac_connected"] = ac_connected()
 
-    raw_types = read_text(_charge_types_path()) if _charge_types_path() else None
-    current_sysfs, choices = _parse_charge_types(raw_types)
-
-    if current_sysfs is None and IDEAPAD.exists():
-        current_sysfs = "Long_Life" if read_text(IDEAPAD / "conservation_mode") == "1" else "Standard"
-        choices = ["Standard", "Long_Life"]
-        if not raw_types:
-            raw_types = "ideapad conservation_mode"
-
-    # NOTE: reads must not write. The overnight hold is applied only by the
-    # explicit set_overnight()/set_battery_mode() actions below, never during
-    # polling. Overnight therefore only takes effect while this OS runs and
-    # an action (toggle or poll-triggered apply) runs at night.
+    current_sysfs, choices = _charge_type_state()
     mode_id = SYSFS_TO_MODE.get(current_sysfs or "", "normal")
     st = plugin_state.load()
     bat["mode"] = mode_id
     bat["mode_label"] = BATTERY_MODES[mode_id]["label"]
     bat["overnight"] = bool(st.get("overnight"))
-    bat["overnight_active"] = bool(st.get("overnight") and _is_night() and current_sysfs != "Fast")
+    bat["overnight_active"] = bool(st.get("overnight") and (
+        st.get("overnight_hold_applied") or (_is_night() and current_sysfs != "Fast")))
     bat["available_modes"] = [
-        {**info, "selected": info["id"] == mode_id, "available": info["sysfs"] in choices or not choices}
-        for info in BATTERY_MODES.values()
-        if not choices or info["sysfs"] in choices
+        {**info, "selected": info["id"] == mode_id, "available": info["sysfs"] in choices}
+        for info in BATTERY_MODES.values() if info["sysfs"] in choices
     ]
 
-    if IDEAPAD.exists():
+    if IDEAPAD.exists() and (IDEAPAD / "usb_charging").is_file():
         usb = read_text(IDEAPAD / "usb_charging")
-        bat["usb_charging"] = usb == "1"
+        bat["usb_charging"] = usb == "1" if usb in ("0", "1") else None
 
     return bat
 
@@ -206,30 +234,34 @@ def set_battery_mode(mode: str) -> dict:
         return {"status": "error", "message": f"Unknown battery mode: {mode}"}
     result = _write_charge_type(info["sysfs"])
     if result["status"] == "success":
-        st = plugin_state.load()
-        st["overnight_hold_applied"] = False
-        plugin_state.save(st)
+        # LLT BatteryFeature verifies the mode readback after every change.
+        actual, _ = _charge_type_state()
+        if actual is not None and actual != info["sysfs"]:
+            return {"status": "error",
+                    "message": f"Firmware stayed on {actual} instead of {info['sysfs']}"}
+        plugin_state.update({"overnight_hold_applied": False})
         result["battery_mode"] = info["label"]
     return result
 
 
 def set_overnight(enabled: bool) -> dict:
     st = plugin_state.load()
-    st["overnight"] = bool(enabled)
     if not enabled:
         if st.get("overnight_hold_applied"):
-            _write_charge_type("Standard")
-        st["overnight_hold_applied"] = False
-    plugin_state.save(st)
-    path = _charge_types_path()
-    current, _ = _parse_charge_types(read_text(path) if path else None)
-    apply_overnight_policy(current)
+            result = _write_charge_type("Standard")
+            if result["status"] != "success" or _charge_type_state()[0] != "Standard":
+                # Keep ownership so a later poll can retry the restoration.
+                return {"status": "error", "message": "Could not restore Standard charging"}
+            st["overnight_hold_applied"] = False
+    st["overnight"] = bool(enabled)
+    plugin_state.update({key: st[key] for key in ("overnight", "overnight_hold_applied")})
+    apply_overnight_policy(_charge_type_state()[0])
     return {"status": "success", "overnight": bool(enabled)}
 
 
 def set_usb_charging(enabled: bool) -> dict:
-    if not IDEAPAD.exists():
-        return {"status": "error", "message": "Always-on USB is not exposed (ideapad_acpi missing)"}
+    if not (IDEAPAD / "usb_charging").is_file():
+        return {"status": "error", "message": "Always-on USB is not exposed on this machine"}
     result = safe_write(IDEAPAD / "usb_charging", "1" if enabled else "0")
     if result["status"] == "success":
         result["usb_charging"] = bool(enabled)

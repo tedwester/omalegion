@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Column {
@@ -9,7 +10,7 @@ Column {
   property color foreground
   property color dim
   property color urgent
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily
   property var run
 
@@ -99,30 +100,14 @@ Column {
 
     Repeater {
       model: [25, 50, 75, 100]
-      delegate: BorderSurface {
+      delegate: ChipButton {
         required property var modelData
-        implicitWidth: volText.implicitWidth + Style.space(14)
-        implicitHeight: volText.implicitHeight + Style.space(8)
-        radius: Style.cornerRadius
-        color: "transparent"
-        borderSpec: Border.controlSpec("normal", root.dim, root.accentColor)
-
-        Text {
-          id: volText
-          textFormat: Text.PlainText
-          anchors.centerIn: parent
-          text: modelData + "%"
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: true
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.run(["--set-speaker-volume", String(modelData)])
-        }
+        label: modelData + "%"
+        foreground: root.foreground
+        dim: root.dim
+        accentColor: root.accentColor
+        fontFamily: root.fontFamily
+        onClicked: root.run(["--set-speaker-volume", String(modelData)])
       }
     }
   }

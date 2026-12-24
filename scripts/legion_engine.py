@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import fcntl
 import json
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -13,9 +16,7 @@ from legion import (  # noqa: E402
     deactivate_dgpu,
     get_battery,
     get_fans,
-    get_fullspeed,
     get_gpu,
-    get_gsync,
     get_input,
     get_lighting,
     get_power,
@@ -50,6 +51,12 @@ from legion import (  # noqa: E402
     update_history,
 )
 from legion.battery import BATTERY_MODES, apply_overnight_policy  # noqa: E402
+from legion.lighting import (  # noqa: E402
+    aurora_start as lighting_aurora_start,
+    aurora_stop as lighting_aurora_stop,
+    set_legacy_level, set_legacy_preset, set_logo,
+)
+from legion import set_thresholds, set_tuning  # noqa: E402
 
 
 def collect_all() -> dict:
@@ -116,6 +123,14 @@ def dispatch(argv: list[str]) -> dict:
         return set_ppt(arg, arg2)
     if action == "--set-battery-mode" and arg:
         return set_battery_mode(arg)
+    if action == "--set-thresholds":
+        start = _to_int(arg)
+        stop = _to_int(arg2)
+        if start is None or stop is None:
+            return {"status": "error", "message": "Bad threshold values"}
+        return set_thresholds(start, stop)
+    if action == "--clear-thresholds":
+        return set_thresholds(None, None, enabled=False)
     if action == "--set-overnight" and arg:
         return set_overnight(_flag(arg))
     if action == "--set-usb-charging" and arg:
@@ -196,19 +211,63 @@ def dispatch(argv: list[str]) -> dict:
         return set_speaker_volume(percent)
     if action == "--set-flip-to-start" and arg:
         return set_flip_to_start(_flag(arg))
+    if action == "--set-tuning" and arg and arg2:
+        value = _to_int(arg2)
+        if value is None:
+            return {"status": "error", "message": "Bad tuning value"}
+        return set_tuning(arg, value)
+    if action == "--set-legacy-preset" and arg:
+        return set_legacy_preset(arg)
+    if action == "--set-legacy-level" and arg:
+        level = _to_int(arg)
+        if level is None:
+            return {"status": "error", "message": "Bad backlight level"}
+        return set_legacy_level(level)
+    if action == "--set-logo" and arg:
+        return set_logo(_flag(arg))
+    if action == "--aurora-start":
+        return lighting_aurora_start()
+    if action == "--aurora-stop":
+        return lighting_aurora_stop()
     if action == "--install-privileged":
         return install_privileged()
     return {"status": "error", "message": f"Unknown action: {action}"}
 
 
+@contextmanager
+def _hardware_lock():
+    """Serialize poll and control processes across multi-step HW writes."""
+    lock_path = Path.home() / ".config" / "omarchy" / "legion_engine.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+") as fh:
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Another Legion hardware operation is in progress")
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        yield
+
+
 def main() -> None:
-    if len(sys.argv) > 1:
-        try:
-            print(json.dumps(dispatch(sys.argv[1:])))
-        except Exception as exc:
-            print(json.dumps({"status": "error", "message": f"Engine error: {exc}"}))
-        return
-    print(json.dumps(collect_all(), indent=2))
+    try:
+        with _hardware_lock():
+            if len(sys.argv) > 1:
+                result = dispatch(sys.argv[1:])
+            else:
+                result = collect_all()
+    except Exception as exc:
+        result = {"status": "error", "message": f"Engine error: {exc}"}
+    print(json.dumps(result, indent=2 if len(sys.argv) <= 1 else None))
 
 
 if __name__ == "__main__":

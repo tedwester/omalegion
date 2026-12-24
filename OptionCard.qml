@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BorderSurface {
@@ -8,10 +9,9 @@ BorderSurface {
   property string title: ""
   property string description: ""
   property bool selected: false
-  property bool enabled: true
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property color dim: Qt.darker(foreground, 1.45)
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily: Style.font.family
   property string actionIcon: selected ? "" : "󰑕"
   property string actionTip: selected ? "Active" : "Apply " + title

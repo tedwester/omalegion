@@ -77,10 +77,10 @@ only shows what is available.
 - Keyboard backlight on Spectrum (per-key hardware) Legion laptops,
   detected automatically per machine with its true key layout read live
   from the device: on/off, brightness, lighting slots (the same slots
-  Fn+Space cycles), ten firmware effects with speed and direction,
-  static colors, and per-key painting on an annotated layout grid.
-  Audio-reactive and screen-capture effects need a live loop and are
-  not included.
+  Fn+Space cycles), firmware effects with speed and direction, static colors,
+  and per-key painting on an annotated layout grid. Aurora Sync can sample
+  the Wayland screen and project it onto the keyboard with its optional
+  dependencies.
 
 ### Misc
 
@@ -92,7 +92,7 @@ only shows what is available.
   (systemd `uaccess`), so other local accounts get no raw keyboard access
   from this setup. To remove it later, delete `/etc/sudoers.d/omalegion`,
   `/usr/local/bin/omalegion-write`, and
-  `/etc/udev/rules.d/99-omalegion-rgb.rules`.
+  `/etc/udev/rules.d/60-omalegion-rgb.rules`.
 
 ## Requirements
 
@@ -106,6 +106,11 @@ only shows what is available.
 - `pkexec` (PolicyKit) for system writes when direct writes are not
   permitted, and `sudo` for the optional passwordless setup in Misc.
 
+Lenovo Energy Management and Lenovo Vantage Gaming Feature Driver are
+Windows-only LLT dependencies; they are not required on Linux. Linux feature
+availability is determined by the kernel interfaces shown in Misc >
+Requirements.
+
 Optional:
 
 - [`legion-laptop`](https://github.com/johnfanv2/LenovoLegionLinux) kernel
@@ -113,6 +118,8 @@ Optional:
   is read-only on many kernels and the firmware rejects entering Custom
   mode. On Arch-based systems the panel offers a one-tap installer for the
   `lenovolegionlinux-dkms-git` AUR package wherever the module is needed.
+- `grim` and Python `Pillow` for Aurora Sync. These are not needed for normal
+  keyboard lighting; Aurora stays unavailable without them.
 
 ## Installation
 
@@ -179,7 +186,7 @@ if you no longer want the stored data.
 - Only via the optional passwordless setup in Misc (one password prompt):
   `/usr/local/bin/omalegion-write` (root-owned helper),
   `/etc/sudoers.d/omalegion` (per-user, helper subcommands only), and
-  `/etc/udev/rules.d/99-omalegion-rgb.rules` (keyboard access scoped to
+  `/etc/udev/rules.d/60-omalegion-rgb.rules` (keyboard access scoped to
   your login session). Re-run the setup after updates so the installed
   helper matches this repository; remove the three files above to fully
   undo the setup.

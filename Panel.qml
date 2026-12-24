@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Panel {
@@ -15,8 +16,8 @@ Panel {
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: Commons.Color.popups.text
+  readonly property color urgent: Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string enginePath: Qt.resolvedUrl("scripts/legion_engine.py").toString().replace(/^file:\/\//, "")
@@ -35,6 +36,7 @@ Panel {
     { label: "Battery", key: "battery" },
     { label: "Cooling", key: "cooling" },
     { label: "Input", key: "input" },
+    { label: "Tuning", key: "tuning" },
     { label: "Lighting", key: "lighting" },
     { label: "Misc.", key: "misc" }
   ]
@@ -72,8 +74,19 @@ Panel {
     pollProc.running = true
   }
 
-  function execCommand(args) {
-    if (controlProc.running) return
+  property bool silentControl: false
+
+  function execSilentCommand(args) {
+    root.execCommand(args, true)
+  }
+
+  function execCommand(args, silent) {
+    if (controlProc.running) {
+      if (silent !== true)
+        root.flash("A setting is still being applied. Please try again when it finishes.", true)
+      return
+    }
+    root.silentControl = silent === true
     var tail = []
     // NOTE: do not gate on Array.isArray() — arrays crossing the QML signal
     // boundary can arrive as QVariantList-likes where Array.isArray is false,
@@ -94,11 +107,15 @@ Panel {
       root.refreshQueued = false
       Qt.callLater(root.refresh)
     }
-    if (!text || text.trim() === "") return
+    if (!text || text.trim() === "") {
+      root.flash("Hardware refresh returned no data.", true)
+      return
+    }
     try {
       root.currentData = JSON.parse(text)
     } catch (e) {
       console.log("legion JSON parse error:", e)
+      root.flash("Hardware refresh returned invalid data.", true)
     }
   }
 
@@ -189,20 +206,23 @@ Panel {
         try {
           var res = JSON.parse(text)
           if (res.status === "success") {
-            root.flash(res.message
-              || res.mode || res.battery_mode
-              || (res.overnight !== undefined ? (res.overnight ? "Overnight charging on" : "Overnight charging off")
-              : res.usb_charging !== undefined ? (res.usb_charging ? "Always On USB on" : "Always On USB off")
-              : res.fn_lock !== undefined ? (res.fn_lock ? "Fn Lock on" : "Fn Lock off")
-              : res.gpu_oc !== undefined ? (res.gpu_oc ? "GPU overclock on" : "GPU overclock off")
-              : res.dgpu ? "dGPU suspend requested"
-              : res.watts !== undefined ? res.watts + " W"
-              : res.percent !== undefined ? "Fan " + res.percent + "%"
-              : "Applied")
-            )
-            Qt.callLater(root.refresh)
+            if (!root.silentControl) {
+              root.flash(res.message
+                || res.mode || res.battery_mode
+                || (res.overnight !== undefined ? (res.overnight ? "Overnight charging on" : "Overnight charging off")
+                : res.usb_charging !== undefined ? (res.usb_charging ? "Always On USB on" : "Always On USB off")
+                : res.fn_lock !== undefined ? (res.fn_lock ? "Fn Lock on" : "Fn Lock off")
+                : res.gpu_oc !== undefined ? (res.gpu_oc ? "GPU overclock on" : "GPU overclock off")
+                : res.dgpu ? "dGPU suspend requested"
+                : res.watts !== undefined ? res.watts + " W"
+                : res.percent !== undefined ? "Fan " + res.percent + "%"
+                : "Applied")
+              )
+            }
+            Qt.callLater(function() { root.refresh(true) })
           } else if (res.status === "error") {
             root.flash(res.message || "Unable to apply", true)
+            Qt.callLater(function() { root.refresh(true) })
           }
         } catch (e) {
           console.log("legion control parse error:", e)
@@ -225,6 +245,7 @@ Panel {
   }
 
   Component.onCompleted: root.refresh()
+  onActiveTabChanged: if (contentScroll) contentScroll.contentY = 0
 
   KeyboardPanel {
     id: panel
@@ -233,7 +254,14 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: root.activeTab === "lighting" ? Style.space(720) : panel.fittedContentWidth(Style.space(520))
+    yielding: controlProc.running
+    // Nine tabs plus the tuning/lighting grids need a wider strip; fit to
+    // the available screen so small displays still get a usable panel.
+    contentWidth: panel.fittedContentWidth(
+      root.activeTab === "lighting" ? Style.space(760)
+      : root.activeTab === "tuning" ? Style.space(660)
+      : Style.space(600)
+    )
     contentHeight: panel.fittedContentHeight(mainLayout.implicitHeight)
 
     PanelKeyCatcher {
@@ -244,6 +272,15 @@ Panel {
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.refresh(true)
       }
+
+      Flickable {
+        id: contentScroll
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: mainLayout.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
 
       Column {
         id: mainLayout
@@ -291,7 +328,7 @@ Panel {
                 implicitHeight: modeBadge.implicitHeight + Style.space(4)
                 anchors.verticalCenter: parent.verticalCenter
                 color: "transparent"
-                borderSpec: Border.controlSpec("normal", root.foreground, Color.accent)
+                borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
                 radius: Style.cornerRadius
 
                 Text {
@@ -299,7 +336,7 @@ Panel {
                   textFormat: Text.PlainText
                   anchors.centerIn: parent
                   text: root.currentData && root.currentData.power ? (root.currentData.power.current_label || "") : ""
-                  color: Color.accent
+                  color: Commons.Color.accent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: true
@@ -323,7 +360,7 @@ Panel {
           width: parent.width
           implicitHeight: noticeText.implicitHeight + Style.space(12)
           color: "transparent"
-          borderSpec: Border.controlSpec("focus", root.noticeIsError ? root.urgent : Color.accent, root.noticeIsError ? root.urgent : Color.accent)
+          borderSpec: Border.controlSpec("focus", root.noticeIsError ? root.urgent : Commons.Color.accent, root.noticeIsError ? root.urgent : Commons.Color.accent)
           radius: Style.cornerRadius
 
           Text {
@@ -335,7 +372,7 @@ Panel {
             anchors.margins: Style.space(6)
             width: parent.width - Style.space(12)
             text: root.notice
-            color: root.noticeIsError ? root.urgent : Color.accent
+            color: root.noticeIsError ? root.urgent : Commons.Color.accent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             font.bold: true
@@ -351,7 +388,7 @@ Panel {
           }
         }
 
-        Row {
+        Flow {
           width: parent.width
           spacing: Style.space(6)
 
@@ -364,8 +401,8 @@ Panel {
               radius: Style.cornerRadius
               color: isSelected ? Style.selectedFillFor(root.foreground, root.foreground) : "transparent"
               borderSpec: isSelected
-                ? Border.controlSpec("selected", Color.accent, Color.accent)
-                : Border.controlSpec("normal", root.dim, Color.accent)
+                ? Border.controlSpec("selected", Commons.Color.accent, Commons.Color.accent)
+                : Border.controlSpec("normal", root.dim, Commons.Color.accent)
 
               Text {
                 id: tabText
@@ -400,6 +437,7 @@ Panel {
           dim: root.dim
           urgent: root.urgent
           fontFamily: root.fontFamily
+          onSelectTab: function(tab) { root.activeTab = tab }
         }
 
         PowerTab {
@@ -462,6 +500,18 @@ Panel {
           run: root.execCommand
         }
 
+        TuningTab {
+          visible: root.activeTab === "tuning"
+          height: visible ? implicitHeight : 0
+          width: parent.width
+          d: root.currentData
+          foreground: root.foreground
+          dim: root.dim
+          urgent: root.urgent
+          fontFamily: root.fontFamily
+          run: root.execCommand
+        }
+
         LightingTab {
           visible: root.activeTab === "lighting"
           height: visible ? implicitHeight : 0
@@ -471,7 +521,7 @@ Panel {
           dim: root.dim
           urgent: root.urgent
           fontFamily: root.fontFamily
-          run: root.execCommand
+          run: root.execSilentCommand
         }
 
         MiscTab {
@@ -497,6 +547,7 @@ Panel {
           horizontalAlignment: Text.AlignHCenter
           wrapMode: Text.Wrap
         }
+      }
       }
     }
   }

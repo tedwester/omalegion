@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Column {
@@ -10,7 +11,7 @@ Column {
   property color foreground
   property color dim
   property color urgent
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily
   property var run
 
@@ -150,6 +151,47 @@ Column {
     description: "Keep USB ports powered so accessories can charge while the laptop is off or sleeping."
     checked: battery.usb_charging === true
     onToggled: root.run(["--set-usb-charging", battery.usb_charging ? "0" : "1"])
+  }
+
+  Text {
+    visible: !!(battery.thresholds && battery.thresholds.available === true)
+    textFormat: Text.PlainText
+    width: parent.width
+    text: "Charge thresholds" + (battery.thresholds && battery.thresholds.available
+      ? " · " + (battery.thresholds.enabled
+        ? ((battery.thresholds.start_available ? battery.thresholds.start + "–" : "Stop at ")
+           + battery.thresholds.stop + "%")
+        : "Off")
+      : "")
+    color: root.foreground
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.body
+    font.bold: true
+  }
+
+  Flow {
+    visible: !!(battery.thresholds && battery.thresholds.available === true)
+    width: parent.width
+    spacing: Style.space(6)
+
+    Repeater {
+      model: [
+        { label: "Off", args: ["--clear-thresholds"] },
+        { label: "80–85%", args: ["--set-thresholds", "80", "85"] },
+        { label: "85–90%", args: ["--set-thresholds", "85", "90"] },
+        { label: "90–95%", args: ["--set-thresholds", "90", "95"] }
+      ]
+      delegate: ChipButton {
+        required property var modelData
+        label: battery.thresholds && !battery.thresholds.start_available && modelData.args[0] === "--set-thresholds"
+          ? "Stop at " + modelData.args[2] + "%" : modelData.label
+        foreground: root.foreground
+        dim: root.dim
+        accentColor: root.accentColor
+        fontFamily: root.fontFamily
+        onClicked: root.run(modelData.args)
+      }
+    }
   }
 
   GridLayout {

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
@@ -51,13 +52,13 @@ BarWidget {
   readonly property var legionData: panelItem ? panelItem.currentData : null
 
   readonly property color badgeColor: {
-    if (!root.legionData) return root.bar ? root.bar.barForeground : Color.foreground
+    if (!root.legionData) return root.bar ? root.bar.barForeground : Commons.Color.foreground
     var mode = root.legionData.power && root.legionData.power.current_id ? root.legionData.power.current_id : ""
     if (mode === "performance") return "#e67e80"
     if (mode === "extreme" || mode === "custom") return "#b57bff"
     if (mode === "quiet") return "#4d9fff"
     if (mode === "balanced") return "#ffffff"
-    return root.bar ? root.bar.barForeground : Color.foreground
+    return root.bar ? root.bar.barForeground : Commons.Color.foreground
   }
 
   readonly property string tipText: {
@@ -108,7 +109,7 @@ BarWidget {
         statusColor: root.badgeColor
         monochrome: root.monochromeBarIcon
         transparent: root.barTransparent
-        tintColor: root.bar ? root.bar.barForeground : Color.foreground
+        tintColor: root.bar ? root.bar.barForeground : Commons.Color.foreground
       }
     }
 

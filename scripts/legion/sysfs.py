@@ -236,9 +236,11 @@ def first_existing(*paths: Path | str) -> Path | None:
     return None
 
 
-def run_cmd(args: list[str], timeout: float = 2.0) -> str | None:
+def run_cmd(args: list[str], timeout: float = 2.0,
+            env: dict[str, str] | None = None) -> str | None:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run(args, capture_output=True, text=True,
+                             timeout=timeout, env=env)
         if res.returncode == 0:
             return res.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):

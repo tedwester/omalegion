@@ -1,16 +1,17 @@
 import QtQuick
 import QtQuick.Effects
 import qs.Commons
+import qs.Commons as Commons
 
 Item {
   id: root
 
   property real iconSize: Style.bar.iconCanvas
-  property color statusColor: Color.foreground
+  property color statusColor: Commons.Color.foreground
   property bool showStatusBadge: true
   property bool monochrome: false
   property bool transparent: false
-  property color tintColor: Color.foreground
+  property color tintColor: Commons.Color.foreground
 
   // Dark tints crush the two-tone logo to near-black (gray * near-black ~= black).
   // Opaque keeps the original flat tint exactly; transparent just lightens a

@@ -10,8 +10,12 @@ from .sysfs import helper_available, read_text, run_cmd, safe_write, write_many_
 LEGION_LEVELS = [0, 25, 51, 76, 102, 127, 153, 178, 204, 229, 255]
 LEGION_POINTS = 10
 LEGION_P10_MIN = 115
-LEGION_FULLSPEED = Path("/sys/devices/platform/legion/fan_fullspeed")
-LEGION_RPM_TABLE = Path("/sys/devices/platform/legion/fan1_level_rpm_table")
+# Driver fancurve_level_min[] and LLT's modern GodMode minimum table.
+LEGION_MIN_CURVE = [1, 1, 1, 1, 1, 1, 1, 1, 3, 5]
+LEGION_BASE = Path("/sys/devices/platform/legion")
+LEGION_FULLSPEED = LEGION_BASE / "fan_fullspeed"
+LEGION_RPM_TABLE = LEGION_BASE / "fan1_level_rpm_table"
+LEGION_SPEED_UNIT = LEGION_BASE / "fancurve_speed_unit"
 
 
 def _legion_hwmon() -> Path | None:
@@ -21,34 +25,52 @@ def _legion_hwmon() -> Path | None:
     return None
 
 
-def _legion_curve(hwmon: Path) -> list[int] | None:
+def _fancurve_desc(hwmon: Path) -> dict:
+    """Derive curve shape and units from the loaded kernel driver."""
+    unit = read_text(LEGION_SPEED_UNIT) or "unknown"
+    size_raw = read_text(hwmon / "auto_points_size")
+    size = int(size_raw) if size_raw and size_raw.isdigit() and 0 < int(size_raw) <= 16 else 0
+    if not size:
+        size = len(list(hwmon.glob("pwm1_auto_point*_pwm")))
+    channels = [n for n in (1, 2) if (hwmon / f"pwm{n}_auto_point1_pwm").is_file()]
+    return {"unit": unit, "size": size, "channels": channels,
+            "editable": unit == "level" and size > 0}
+
+
+def _legion_curve(hwmon: Path, channel: int = 1) -> list[int] | None:
+    size = _fancurve_desc(hwmon)["size"]
+    if not size:
+        return None
     points = []
-    for i in range(1, LEGION_POINTS + 1):
-        raw = read_text(hwmon / f"pwm1_auto_point{i}_pwm")
+    for i in range(1, size + 1):
+        raw = read_text(hwmon / f"pwm{channel}_auto_point{i}_pwm")
         if raw is None or not raw.lstrip("-").isdigit():
             return None
         points.append(int(raw))
     return points
 
 
-def _legion_flat_curve(percent: int) -> list[int]:
+def _legion_flat_curve(percent: int, size: int = LEGION_POINTS) -> list[int]:
     base = LEGION_LEVELS[min(10, max(0, round(percent / 10)))]
-    points = [base] * LEGION_POINTS
-    if points[-1] < LEGION_P10_MIN:
+    points = [base] * size
+    if size >= LEGION_POINTS and points[-1] < LEGION_P10_MIN:
         points[-1] = 127
+    for i in range(min(size, len(LEGION_MIN_CURVE))):
+        points[i] = max(points[i], LEGION_LEVELS[LEGION_MIN_CURVE[i]])
     return points
 
 
-def _legion_rpm_table() -> list[int]:
-    raw = read_text(LEGION_RPM_TABLE)
+def _legion_rpm_table(hwmon: Path) -> list[int] | None:
+    # Driver's fan1_level_rpm_table[i] is for level i+1 (1..10), not level i.
+    raw = read_text(hwmon / "fan1_level_rpm_table")
     if raw:
         try:
             values = [int(x) for x in raw.split()]
-            if len(values) >= 10:
-                return values[:10]
+            if len(values) == 10:
+                return [None] + values
         except ValueError:
             pass
-    return [0, 1700, 1800, 2000, 2400, 2900, 3700, 4200, 4400, 5500]
+    return None
 
 
 def _legion_level(pwm: int) -> int:
@@ -58,57 +80,76 @@ def _legion_level(pwm: int) -> int:
 def get_fan_curve() -> dict:
     hwmon = _legion_hwmon()
     if hwmon is None:
-        return {"available": False, "points": []}
+        return {"available": False, "points": [], "editable": False}
+    desc = _fancurve_desc(hwmon)
     raw = _legion_curve(hwmon)
     if raw is None:
-        return {"available": False, "points": []}
-    table = _legion_rpm_table()
+        return {"available": False, "points": [], "editable": False}
+    table = _legion_rpm_table(hwmon)
     points = []
     for i, pwm in enumerate(raw, start=1):
         level = _legion_level(pwm)
         points.append({"index": i, "pwm": pwm, "level": level,
-                       "rpm": table[level] if 0 <= level < len(table) else None})
-    return {"available": True, "points": points}
+                       "rpm": table[level] if table else None})
+    return {"available": True, "points": points, "editable": desc["editable"],
+            "unit": desc["unit"], "size": desc["size"],
+            "reason": "" if desc["editable"] else
+                f"Curve editing is disabled for driver fan unit '{desc['unit']}'."}
+
+
+def _snapshot_curve(hwmon: Path) -> None:
+    """Persist the original curve before the first mutation."""
+    st = plugin_state.load()
+    if st.get("fan_curve_default") is None:
+        current = _legion_curve(hwmon)
+        if current is not None:
+            plugin_state.update({"fan_curve_default": current})
 
 
 def set_fan_point(index: int, level: int) -> dict:
     blocked = _custom_mode_required()
     if blocked:
         return blocked
-    if not 1 <= int(index) <= LEGION_POINTS:
-        return {"status": "error", "message": "Fan point out of range"}
-    level = max(0, min(10, int(level)))
     hwmon = _legion_hwmon()
     if hwmon is None or _legion_curve(hwmon) is None:
         return {"status": "error", "message": "Manual fan control needs the legion-laptop module"}
-    st = plugin_state.load()
-    if st.get("fan_curve_default") is None:
-        current = _legion_curve(hwmon)
-        if current is None:
-            return {"status": "error", "message": "Could not read fan curve"}
-        st["fan_curve_default"] = current
+    desc = _fancurve_desc(hwmon)
+    if not desc["editable"]:
+        return {"status": "error", "message": get_fan_curve()["reason"]}
+    if not 1 <= int(index) <= desc["size"]:
+        return {"status": "error", "message": f"Fan point out of range (1-{desc['size']})"}
+    level = max(0, min(10, int(level)))
+    if level < LEGION_MIN_CURVE[int(index) - 1]:
+        return {"status": "error",
+                "message": f"Fan point {index} cannot be below level {LEGION_MIN_CURVE[int(index) - 1]} (unsafe curve)"}
+    _snapshot_curve(hwmon)
     pwm = LEGION_LEVELS[level]
     if index == LEGION_POINTS and pwm < LEGION_P10_MIN:
         pwm = 127
-    result = safe_write(hwmon / f"pwm1_auto_point{index}_pwm", str(pwm))
-    if result["status"] != "success":
-        return {"status": "error", "message": "Failed to set fan curve point"}
-    st["fan_manual"] = True
-    st["fan_percent"] = None
-    plugin_state.save(st)
+    nodes = [hwmon / f"pwm{n}_auto_point{index}_pwm" for n in desc["channels"]]
+    for node in nodes:
+        result = safe_write(node, str(pwm))
+        if result["status"] != "success" or read_text(node) != str(pwm):
+            return {"status": "error", "message": "Firmware did not accept the fan curve point"}
+    plugin_state.update({"fan_manual": True, "fan_percent": None})
     return {"status": "success", "point": index, "level": level}
 
 
-def _legion_write_curve(hwmon: Path, points: list[int]) -> bool:
-    pairs = [(str(hwmon / f"pwm1_auto_point{i}_pwm"), str(value)) for i, value in enumerate(points, start=1)]
+def _legion_write_curve(hwmon: Path, points: list[int], channels: list[int]) -> bool:
+    pairs = [(str(hwmon / f"pwm{n}_auto_point{i}_pwm"), str(value))
+             for n in channels for i, value in enumerate(points, start=1)]
     if helper_available():
         ok, _ = write_many_sudo(pairs)
-        return ok
-    for path, value in pairs:
-        result = safe_write(path, value)
-        if result["status"] != "success":
+        if not ok:
             return False
-    return True
+    else:
+        for path, value in pairs:
+            result = safe_write(path, value)
+            if result["status"] != "success":
+                return False
+    # LLT SetFanTableWithVerifyAsync reads the table back before success.
+    return all(read_text(hwmon / f"pwm{n}_auto_point{i}_pwm") == str(value)
+               for n in channels for i, value in enumerate(points, start=1))
 
 
 def _legion_fans(hwmon: Path) -> list[dict]:
@@ -213,9 +254,12 @@ def get_fullspeed() -> dict:
 
 
 def set_fullspeed(enabled: bool) -> dict:
-    blocked = _custom_mode_required()
-    if blocked:
-        return blocked
+    # The driver permits disabling full speed outside Custom even when
+    # enabling requires Custom (LLT clears full speed before fan tables).
+    if enabled:
+        blocked = _custom_mode_required()
+        if blocked:
+            return blocked
     if not LEGION_FULLSPEED.exists():
         return {"status": "error", "message": "Full-speed fans need the legion-laptop module"}
     result = safe_write(LEGION_FULLSPEED, "1" if enabled else "0")
@@ -266,18 +310,21 @@ def set_fan_mode(auto: bool, fan_index: int | None = None) -> dict:
 
     legion = _legion_hwmon()
     if legion is not None and _legion_curve(legion) is not None:
-        st = plugin_state.load()
+        desc = _fancurve_desc(legion)
         if auto:
-            saved = st.get("fan_curve_default")
-            if isinstance(saved, list) and len(saved) == LEGION_POINTS:
-                if not _legion_write_curve(legion, [int(v) for v in saved]):
+            if get_fullspeed().get("enabled"):
+                fs = set_fullspeed(False)
+                if fs["status"] != "success":
+                    return fs
+            saved = plugin_state.load().get("fan_curve_default")
+            if isinstance(saved, list) and len(saved) == desc["size"] and desc["editable"]:
+                if not _legion_write_curve(legion, [int(v) for v in saved], desc["channels"]):
                     return {"status": "error", "message": "Failed to restore fan curve"}
-            st["fan_manual"] = False
-            st["fan_percent"] = None
-            plugin_state.save(st)
+            plugin_state.update({"fan_manual": False, "fan_percent": None})
             return {"status": "success", "mode": "auto"}
-        st["fan_manual"] = True
-        plugin_state.save(st)
+        if not desc["editable"]:
+            return {"status": "error", "message": get_fan_curve()["reason"]}
+        plugin_state.update({"fan_manual": True})
         return {"status": "success", "mode": "manual"}
 
     info = get_fans()
@@ -292,7 +339,7 @@ def set_fan_mode(auto: bool, fan_index: int | None = None) -> dict:
         st = plugin_state.load()
         st["fan_manual"] = not auto
         st["fan_percent"] = None if auto else st.get("fan_percent")
-        plugin_state.save(st)
+        plugin_state.update({"fan_manual": st["fan_manual"], "fan_percent": st["fan_percent"]})
     return result
 
 
@@ -303,18 +350,18 @@ def set_fan_speed(percent: int, fan_index: int | None = None) -> dict:
 
     legion = _legion_hwmon()
     if legion is not None:
-        current = _legion_curve(legion)
-        if current is None:
-            return {"status": "error", "message": "Legion fan curve is not available"}
+        desc = _fancurve_desc(legion)
+        if not desc["editable"]:
+            return {"status": "error", "message": get_fan_curve()["reason"]}
+        if get_fullspeed().get("enabled"):
+            fs = set_fullspeed(False)
+            if fs["status"] != "success":
+                return fs
+        _snapshot_curve(legion)
         percent = max(0, min(100, int(percent)))
-        st = plugin_state.load()
-        if st.get("fan_curve_default") is None:
-            st["fan_curve_default"] = current
-        if not _legion_write_curve(legion, _legion_flat_curve(percent)):
+        if not _legion_write_curve(legion, _legion_flat_curve(percent, desc["size"]), desc["channels"]):
             return {"status": "error", "message": "Failed to set fan speed"}
-        st["fan_manual"] = True
-        st["fan_percent"] = percent
-        plugin_state.save(st)
+        plugin_state.update({"fan_manual": True, "fan_percent": percent})
         return {"status": "success", "percent": percent}
 
     info = get_fans()
@@ -330,7 +377,7 @@ def set_fan_speed(percent: int, fan_index: int | None = None) -> dict:
         st = plugin_state.load()
         st["fan_manual"] = True
         st["fan_percent"] = percent
-        plugin_state.save(st)
+        plugin_state.update({"fan_manual": True, "fan_percent": percent})
         return {"status": "success", "percent": percent}
     return {"status": "error", "message": "Failed to set fan speed"}
 

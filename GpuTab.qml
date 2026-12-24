@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Column {
@@ -9,7 +10,7 @@ Column {
   property color foreground
   property color dim
   property color urgent
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily
   property var run
 
@@ -224,14 +225,13 @@ Column {
   }
 
   ToggleRow {
+    visible: gpu.overclock_available === true
     foreground: root.foreground
     dim: root.dim
     accentColor: root.accentColor
     fontFamily: root.fontFamily
-    title: "Overclock GPU"
-    description: gpu.overclock_available
-      ? "Locks NVIDIA core clocks to the firmware maximum while the dGPU is awake."
-      : "Saved for the next time the dGPU wakes. Enable GPU OC in BIOS if nothing changes."
+    title: "Firmware GPU overclock"
+    description: "Controls the firmware OC switch. Core and memory clock offsets are not configured."
     checked: gpu.overclock === true
     onToggled: root.run(["--set-gpu-oc", gpu.overclock ? "0" : "1"])
   }

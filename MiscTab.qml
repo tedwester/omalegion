@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Column {
@@ -9,13 +10,15 @@ Column {
   property bool monochromeBarIcon: false
   property color foreground
   property color dim
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily
   property var run
 
   signal monochromeBarIconToggled()
 
   readonly property var system: d && d.system ? d.system : ({})
+  readonly property var caps: d && d.caps ? d.caps : ({})
+  readonly property var modules: caps.modules || ({})
 
   width: parent ? parent.width : implicitWidth
   spacing: Style.space(10)
@@ -53,5 +56,45 @@ Column {
     accentColor: root.accentColor
     fontFamily: root.fontFamily
     onToggled: root.run(["--install-privileged"])
+  }
+
+  Text {
+    textFormat: Text.PlainText
+    text: "Requirements"
+    color: root.foreground
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.body
+    font.bold: true
+  }
+
+  Text {
+    textFormat: Text.PlainText
+    width: parent.width
+    text: "Kernel interfaces vary by model and kernel version. These drivers are alternatives for different features; not every laptop needs all of them."
+    color: root.dim
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.caption
+    wrapMode: Text.Wrap
+  }
+
+  Repeater {
+    model: [
+      { name: "legion_laptop", label: "Legion driver", hint: "Power modes, fans, tuning, GPU mode, LEDs" },
+      { name: "ideapad_laptop", label: "Ideapad driver", hint: "Fn lock, USB charging, camera power" },
+      { name: "lenovo_wmi_gamezone", label: "Gamezone WMI", hint: "Power modes and GPU capability data" },
+      { name: "lenovo_wmi_other", label: "Other WMI", hint: "Capability flags and instant boot" }
+    ]
+    delegate: Text {
+      required property var modelData
+      textFormat: Text.PlainText
+      width: parent.width
+      text: (modules[modelData.name] === true ? "● " : "○ ") + modelData.label
+        + " — " + (modules[modelData.name] === true ? "loaded" : "not detected")
+        + " · " + modelData.hint
+      color: modules[modelData.name] === true ? root.foreground : root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      wrapMode: Text.Wrap
+    }
   }
 }

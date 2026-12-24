@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 from pathlib import Path
 
-from . import state as plugin_state
 from .sysfs import read_text, run_cmd, safe_write
 
-NVIDIA_PCI = Path("/sys/bus/pci/devices/0000:01:00.0")
-LEGION_IGPUMODE = Path("/sys/devices/platform/legion/igpumode")
-LEGION_GSYNC = Path("/sys/devices/platform/legion/gsync")
+LEGION_BASE = Path("/sys/devices/platform/legion")
+LEGION_IGPUMODE = LEGION_BASE / "igpumode"
+LEGION_GSYNC = LEGION_BASE / "gsync"
 
 LEGION_IGPU_MODES = [
     {
@@ -30,30 +30,65 @@ LEGION_IGPU_MODES = [
         "label": "Hybrid auto",
         "desc": "Firmware connects and disconnects the dGPU automatically.",
     },
+    {
+        "id": "dgpu",
+        "legion": None,
+        "label": "Discrete GPU",
+        "desc": "Internal display driven by the dGPU with G-Sync (LLT HybridModeState.Off).",
+    },
 ]
 
 
+def _support_enabled(name: str) -> bool:
+    """Firmware support query backing sysfs node existence (LLT WMI checks)."""
+    raw = read_text(LEGION_BASE / f"issupport{name}")
+    if raw is None:
+        return True  # older kernels do not expose the query
+    try:
+        return int(raw.strip()) > 0
+    except ValueError:
+        return False
+
+
 def _legion_igpu() -> str | None:
-    if not LEGION_IGPUMODE.exists():
+    if not _support_enabled("igpumode") or not LEGION_IGPUMODE.exists():
         return None
-    return read_text(LEGION_IGPUMODE)
+    value = read_text(LEGION_IGPUMODE)
+    return value if value in ("0", "1", "2") else None
 
 
 def get_gsync() -> dict:
-    if not LEGION_GSYNC.exists():
+    available = _support_enabled("gsync") and LEGION_GSYNC.exists()
+    if not available:
         return {"available": False, "enabled": False}
-    return {"available": True, "enabled": read_text(LEGION_GSYNC) == "0"}
+    raw = read_text(LEGION_GSYNC)
+    return {"available": True, "enabled": raw == "0" if raw in ("0", "1") else None}
 
 
-def set_gsync(enabled: bool) -> dict:
-    if not LEGION_GSYNC.exists():
-        return {"status": "error", "message": "G-Sync control needs the legion-laptop module"}
-    result = safe_write(LEGION_GSYNC, "0" if enabled else "1")
+def _set_gsync_raw(enabled: bool) -> dict:
+    if not _support_enabled("gsync") or not LEGION_GSYNC.exists():
+        return {"status": "error", "message": "G-Sync is not supported by this firmware"}
+    target = "0" if enabled else "1"
+    result = safe_write(LEGION_GSYNC, target)
     if result["status"] == "success":
-        if read_text(LEGION_GSYNC) != ("0" if enabled else "1"):
+        if read_text(LEGION_GSYNC) != target:
             return {"status": "error", "message": "Firmware did not apply the G-Sync change"}
         result["gsync"] = bool(enabled)
         result["message"] = "G-Sync on" if enabled else "G-Sync off"
+    return result
+
+
+def set_gsync(enabled: bool) -> dict:
+    """LLT HybridModeFeature: G-Sync on = discrete, off = hybrid default."""
+    result = _set_gsync_raw(enabled)
+    if result["status"] != "success":
+        return result
+    if not enabled and _support_enabled("igpumode") and LEGION_IGPUMODE.exists():
+        if read_text(LEGION_IGPUMODE) != "0":
+            mode = safe_write(LEGION_IGPUMODE, "0")
+            if mode["status"] != "success" or read_text(LEGION_IGPUMODE) != "0":
+                return {"status": "error",
+                        "message": "G-Sync disabled, but the hybrid iGPU policy could not be restored"}
     return result
 
 WORKING_MODES = [
@@ -82,23 +117,18 @@ def _find_pci(vendor_id: str) -> Path | None:
     return None
 
 
+def _is_display_pci(dev: Path, vendor: str) -> bool:
+    cls = read_text(dev / "class") or ""
+    return cls.startswith("0x030") and (read_text(dev / "vendor") or "").lower() == vendor
+
+
 def _find_nvidia_pci() -> Path | None:
-    known = Path("/sys/bus/pci/devices/0000:01:00.0")
-    if known.exists():
-        return known
-    found = _find_pci("0x10de")
-    if found:
-        return found
-    for dev in Path("/sys/bus/pci/devices").glob("*"):
-        name = run_cmd(["lspci", "-s", dev.name], timeout=1.0) or ""
-        if "VGA" in name and "NVIDIA" in name.upper():
-            return dev
-    return None
+    return _find_pci("0x10de")
 
 
 def _find_igpu_pci() -> Path | None:
     known = Path("/sys/bus/pci/devices/0000:00:02.0")
-    if known.exists():
+    if _is_display_pci(known, "0x8086"):
         return known
     return _find_pci("0x8086") or _find_pci("0x1022")
 
@@ -124,21 +154,26 @@ def _lspci_name(pci: Path) -> str | None:
     return None
 
 
-def _nvidia_smi_query() -> dict | None:
+def _smi_gpu_args(nvidia: Path | None) -> list[str]:
+    # Scope every nvidia-smi query/kill to the selected PCI display device.
+    if not nvidia or not nvidia.exists():
+        return []
+    return ["-i", nvidia.name.replace("0000:", "00000000:", 1)]
+
+
+def _nvidia_smi_query(nvidia: Path | None = None) -> dict | None:
     if not Path("/dev/nvidia0").exists() and not Path("/dev/nvidiactl").exists():
         return None
     out = run_cmd(
-        [
-            "nvidia-smi",
-            "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,"
-            "power.draw,power.limit,driver_version,clocks.current.graphics,clocks.current.memory,pstate",
-            "--format=csv,noheader,nounits",
-        ],
+        ["nvidia-smi", *_smi_gpu_args(nvidia),
+         "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,"
+         "power.draw,power.limit,driver_version,clocks.current.graphics,clocks.current.memory,pstate",
+         "--format=csv,noheader,nounits"],
         timeout=2.5,
     )
     if not out:
         return None
-    parts = [p.strip() for p in out.split(",")]
+    parts = [p.strip() for p in out.splitlines()[0].split(",")]
     if len(parts) < 8:
         return None
 
@@ -163,9 +198,10 @@ def _nvidia_smi_query() -> dict | None:
     }
 
 
-def _nvidia_processes() -> list[dict]:
+def _nvidia_processes(nvidia: Path | None = None) -> list[dict]:
     out = run_cmd(
-        ["nvidia-smi", "--query-compute-apps=pid,process_name,used_gpu_memory", "--format=csv,noheader,nounits"],
+        ["nvidia-smi", *_smi_gpu_args(nvidia),
+         "--query-compute-apps=pid,process_name,used_gpu_memory", "--format=csv,noheader,nounits"],
         timeout=1.5,
     )
     if not out:
@@ -197,16 +233,31 @@ def dgpu_asleep() -> bool:
     )
 
 
+def _pci_of_drm_connector(connector: Path) -> Path | None:
+    """Walk the connector's device chain up to the owning PCI device."""
+    current = connector / "device"
+    for _ in range(8):
+        if not current.is_dir():
+            return None
+        if (current / "vendor").is_file() and (current / "class").is_file():
+            return current
+        parent = current.parent.resolve()
+        if parent == current or parent == Path("/"):
+            return None
+        current = parent
+    return None
+
+
 def _external_nvidia_displays() -> bool:
-    for conn in Path("/sys/class/drm").glob("card*-*/status"):
-        if read_text(conn) == "connected":
-            dev = conn.parent.name
-            if dev.startswith("card") and "-" in dev:
-                pci_path = Path(f"/sys/class/drm/{dev}/device")
-                if pci_path.exists():
-                    vendor = read_text(pci_path / "vendor")
-                    if vendor and "10de" in vendor.lower():
-                        return True
+    for status in Path("/sys/class/drm").glob("card*-*/status"):
+        connector = status.parent
+        port = connector.name.split("-", 1)[-1] if "-" in connector.name else ""
+        # The internal laptop panel is eDP, not an external display.
+        if not port or port.startswith("eDP") or read_text(status) != "connected":
+            continue
+        pci = _pci_of_drm_connector(connector)
+        if pci and (read_text(pci / "vendor") or "").lower() == "0x10de":
+            return True
     return False
 
 
@@ -230,7 +281,7 @@ def _detect_working_mode(nvidia: Path | None) -> str:
     return "unknown"
 
 
-def _kill_dgpu_processes(procs: list[dict]) -> list[str]:
+def _kill_dgpu_processes(procs: list[dict], nvidia: Path | None = None) -> list[str]:
     for proc in procs:
         pid = proc.get("pid")
         if not pid:
@@ -240,7 +291,8 @@ def _kill_dgpu_processes(procs: list[dict]) -> list[str]:
         except (OSError, subprocess.TimeoutExpired):
             pass
 
-    remaining = {p["pid"] for p in _nvidia_processes()}
+    time.sleep(0.5)  # give normal clients time to release the device
+    remaining = {p["pid"] for p in _nvidia_processes(nvidia)}
     failed = []
     for proc in procs:
         pid = proc.get("pid")
@@ -256,11 +308,23 @@ def get_gpu() -> dict:
     # Skip nvidia-smi while suspended: probing wakes the dGPU and polling
     # alone would keep it awake (see dgpu_asleep).
     asleep = runtime == "suspended" or power_state == "D3cold"
-    smi = None if asleep else _nvidia_smi_query()
+    smi = None if asleep else _nvidia_smi_query(nvidia)
     powered = bool(smi) or runtime == "active"
-    working = _detect_working_mode(nvidia)
-    st = plugin_state.load()
-    procs = _nvidia_processes() if smi or powered else []
+    gsync = get_gsync()
+    igpumode = _legion_igpu()
+    # LLT HybridModeFeature.Pack: G-Sync on means discrete; otherwise the
+    # iGPU policy determines hybrid / iGPU-only / hybrid-auto.
+    if gsync["enabled"] is True:
+        working = "dgpu"
+    elif igpumode is not None:
+        working = next((m["id"] for m in LEGION_IGPU_MODES if m["legion"] == igpumode),
+                       _detect_working_mode(nvidia))
+    else:
+        working = _detect_working_mode(nvidia)
+    from . import tuning
+
+    oc = tuning.get_tuning()["controls"]["gpu_oc"]
+    procs = _nvidia_processes(nvidia) if smi or powered else []
     external = _external_nvidia_displays()
 
     name = (smi or {}).get("name") or (_lspci_name(nvidia) if nvidia else None) or "NVIDIA GPU"
@@ -280,12 +344,12 @@ def get_gpu() -> dict:
         status = "Unavailable"
 
     modes = []
-    legion_igpu = _legion_igpu()
-    if legion_igpu is not None:
-        current_legion = next((m for m in LEGION_IGPU_MODES if m["legion"] == legion_igpu), None)
-        working = current_legion["id"] if current_legion else working
+    if gsync["available"] or igpumode is not None:
         for mode in LEGION_IGPU_MODES:
-            modes.append({**mode, "selected": mode["id"] == working, "switchable": True})
+            switchable = (mode["id"] == "dgpu" and gsync["available"]) or (
+                mode["id"] != "dgpu" and igpumode is not None and gsync["available"]
+            )
+            modes.append({**mode, "selected": mode["id"] == working, "switchable": switchable})
     else:
         for mode in WORKING_MODES:
             modes.append({**mode, "selected": mode["id"] == working, "switchable": False})
@@ -304,8 +368,8 @@ def get_gpu() -> dict:
         "working_mode": working,
         "working_label": next((m["label"] for m in modes if m["id"] == working), working),
         "working_modes": modes,
-        "working_note": "Applies immediately. A reboot may be needed on some firmware." if legion_igpu is not None else "Mux changes need a BIOS reboot on this kernel. Detection stays live.",
-        "gsync": get_gsync(),
+        "working_note": "Applies immediately. A reboot may be needed on some firmware." if modes[0]["switchable"] else "Mux changes need a BIOS reboot on this kernel. Detection stays live.",
+        "gsync": gsync,
         "status": status,
         "powered": powered,
         "runtime": runtime,
@@ -313,8 +377,8 @@ def get_gpu() -> dict:
         "external_display": external,
         "can_deactivate": can_deactivate,
         "can_kill_processes": bool(procs),
-        "overclock": bool(st.get("gpu_oc")),
-        "overclock_available": bool(smi),
+        "overclock": oc["value"] == 1 if oc["available"] else None,
+        "overclock_available": oc["writable"],
         "processes": procs,
         "temp": (smi or {}).get("temp"),
         "utilization": (smi or {}).get("utilization"),
@@ -330,29 +394,44 @@ def get_gpu() -> dict:
 
 
 def set_gpu_mode(mode: str) -> dict:
-    legion_ids = {m["id"]: m["legion"] for m in LEGION_IGPU_MODES}
-    if mode in legion_ids and LEGION_IGPUMODE.exists():
-        if _external_nvidia_displays() and mode == "igpu-only":
-            return {"status": "error", "message": "Disconnect external displays on the dGPU first."}
-        if read_text(LEGION_IGPUMODE) == legion_ids[mode]:
-            return {"status": "success", "gpu_mode": mode, "message": f"GPU mode: {mode} (already active)"}
-        result = safe_write(LEGION_IGPUMODE, legion_ids[mode])
+    """LLT HybridModeFeature.Pack/Unpack: G-Sync and iGPU policy together."""
+    gsync = get_gsync()
+    igpumode = _legion_igpu()
+    if mode == "dgpu":
+        if not gsync["available"]:
+            return {"status": "error",
+                    "message": "Discrete mode needs G-Sync firmware support or a BIOS mux switch"}
+        if gsync["enabled"] is True:
+            return {"status": "success", "gpu_mode": mode, "message": "GPU mode: dgpu (already active)"}
+        result = _set_gsync_raw(True)
         if result["status"] == "success":
-            if read_text(LEGION_IGPUMODE) != legion_ids[mode]:
-                return {"status": "error", "message": "Firmware did not apply the GPU mode change"}
             result["gpu_mode"] = mode
-            result["message"] = f"GPU mode: {mode}"
+            result["message"] = "GPU mode: Discrete GPU (G-Sync on; reboot may be needed)"
         return result
-    if mode not in {m["id"] for m in WORKING_MODES}:
+
+    legion_ids = {m["id"]: m["legion"] for m in LEGION_IGPU_MODES if m["legion"] is not None}
+    if mode not in legion_ids:
         return {"status": "error", "message": f"Unknown GPU mode: {mode}"}
-    nvidia = _find_nvidia_pci()
-    current = _detect_working_mode(nvidia)
-    if mode == current:
-        return {"status": "success", "gpu_mode": mode, "message": "Already active"}
-    return {
-        "status": "error",
-        "message": "GPU working mode is firmware-muxed. Switch Hybrid / Discrete in BIOS, then reboot.",
-    }
+    if not gsync["available"] or igpumode is None:
+        return {"status": "error",
+                "message": "GPU mode switching needs G-Sync and iGPU policy support on this firmware"}
+    if _external_nvidia_displays() and mode == "igpu-only":
+        return {"status": "error", "message": "Disconnect external displays on the dGPU first."}
+
+    if gsync["enabled"] is True:
+        result = _set_gsync_raw(False)
+        if result["status"] != "success":
+            return result
+    target = legion_ids[mode]
+    if read_text(LEGION_IGPUMODE) == target:
+        return {"status": "success", "gpu_mode": mode, "message": f"GPU mode: {mode} (already active)"}
+    result = safe_write(LEGION_IGPUMODE, target)
+    if result["status"] == "success":
+        if read_text(LEGION_IGPUMODE) != target:
+            return {"status": "error", "message": "Firmware did not apply the GPU mode change"}
+        result["gpu_mode"] = mode
+        result["message"] = f"GPU mode: {mode}"
+    return result
 
 
 def deactivate_dgpu(kill_processes: bool = False) -> dict:
@@ -364,7 +443,7 @@ def deactivate_dgpu(kill_processes: bool = False) -> dict:
     if _external_nvidia_displays():
         return {"status": "error", "message": "Disconnect external displays on the dGPU first."}
 
-    procs = _nvidia_processes()
+    procs = _nvidia_processes(nvidia)
     if procs:
         if not kill_processes:
             names = ", ".join(p["name"] for p in procs[:4])
@@ -374,14 +453,14 @@ def deactivate_dgpu(kill_processes: bool = False) -> dict:
                 "processes": procs,
                 "can_kill": True,
             }
-        failed = _kill_dgpu_processes(procs)
+        failed = _kill_dgpu_processes(procs, nvidia)
         if failed:
             return {
                 "status": "error",
                 "message": f"Could not stop: {', '.join(failed)}",
-                "processes": _nvidia_processes(),
+                "processes": _nvidia_processes(nvidia),
             }
-        procs = _nvidia_processes()
+        procs = _nvidia_processes(nvidia)
         if procs:
             return {
                 "status": "error",
@@ -399,27 +478,10 @@ def deactivate_dgpu(kill_processes: bool = False) -> dict:
 
 
 def set_gpu_oc(enabled: bool) -> dict:
-    st = plugin_state.load()
-    st["gpu_oc"] = bool(enabled)
-    plugin_state.save(st)
+    """Set only the firmware OC switch; clock locking is not an OC offset."""
+    from . import tuning
 
-    if not Path("/dev/nvidia0").exists() and not Path("/dev/nvidiactl").exists():
-        return {
-            "status": "success",
-            "gpu_oc": bool(enabled),
-            "message": "Saved. Will apply the next time the dGPU wakes.",
-        }
-
-    if enabled:
-        run_cmd(["nvidia-smi", "-pm", "1"], timeout=3.0)
-        out = run_cmd(["nvidia-smi", "--query-supported-clocks=gr", "--format=csv,noheader,nounits"], timeout=2.0)
-        if out:
-            try:
-                mhz = max(int(x.strip()) for x in out.splitlines() if x.strip().isdigit())
-                run_cmd(["nvidia-smi", "-lgc", str(mhz)], timeout=3.0)
-            except ValueError:
-                pass
-        return {"status": "success", "gpu_oc": True}
-
-    run_cmd(["nvidia-smi", "-rgc"], timeout=3.0)
-    return {"status": "success", "gpu_oc": False}
+    result = tuning.set_tuning("gpu_oc", int(enabled))
+    if result["status"] == "success":
+        result["gpu_oc"] = bool(enabled)
+    return result

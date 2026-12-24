@@ -55,7 +55,10 @@ else
   exit 1
 fi
 
-UDEV_DST="/etc/udev/rules.d/99-omalegion-rgb.rules"
+# 73-seat-late.rules applies uaccess ACLs only to devices already tagged at
+# that point, so our tagging rule must run earlier than 73.
+UDEV_DST="/etc/udev/rules.d/60-omalegion-rgb.rules"
+rm -f /etc/udev/rules.d/99-omalegion-rgb.rules
 # Session-scoped access: the keyboard is handed to whoever is physically
 # logged in (systemd-logind ACLs), not opened to every local account.
 # Other users keep only the per-user sudo-gated helper path, and only if a

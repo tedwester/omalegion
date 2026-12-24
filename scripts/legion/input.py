@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -9,7 +10,11 @@ from . import state as plugin_state
 from .sysfs import ideapad_dir, read_text, run_cmd, safe_write, safe_write_bytes
 
 IDEAPAD = ideapad_dir()
-LEGION_TOUCHPAD = Path("/sys/devices/platform/legion/touchpad")
+LEGION_BASE = Path("/sys/devices/platform/legion")
+LEGION_TOUCHPAD = LEGION_BASE / "touchpad"
+LEGION_FN_LOCK = LEGION_BASE / "fn_lock"
+LEGION_FLIP_TO_START = LEGION_BASE / "flip_to_start"
+C_ENV = {**os.environ, "LC_ALL": "C"}
 
 FBSWIF_VAR = Path(
     "/sys/firmware/efi/efivars/FBSWIF-d743491e-f484-4952-a87d-8d5dd189b70c"
@@ -52,34 +57,36 @@ def _hypr_eval(lua: str) -> bool:
 
 
 def get_touchpad() -> dict:
-    if LEGION_TOUCHPAD.exists():
+    raw = read_text(LEGION_TOUCHPAD)
+    if raw in ("0", "1"):
         return {
             "available": True,
             "names": [],
-            "locked": read_text(LEGION_TOUCHPAD) == "0",
+            "locked": raw == "0",
             "source": "firmware",
             "reason": None,
         }
     names = _touchpad_names()
-    st = plugin_state.load()
+    # Session state is not persisted: a Hyprland reload re-enables devices.
     return {
         "available": bool(names),
         "names": names,
-        "locked": bool(st.get("touchpad_lock")) if names else False,
+        "locked": False,
         "source": "session",
         "reason": None if names else "No touchpad exposed by Hyprland",
     }
 
 
 def set_touchpad_lock(locked: bool) -> dict:
-    if LEGION_TOUCHPAD.exists():
+    raw = read_text(LEGION_TOUCHPAD)
+    if raw in ("0", "1"):
         result = safe_write(LEGION_TOUCHPAD, "0" if locked else "1")
         if result["status"] == "success":
+            if read_text(LEGION_TOUCHPAD) != ("0" if locked else "1"):
+                return {"status": "error", "message": "Firmware did not apply the touchpad change"}
             result["touchpad_lock"] = bool(locked)
             result["message"] = "Touchpad off" if locked else "Touchpad on"
-            st = plugin_state.load()
-            st["touchpad_lock"] = bool(locked)
-            plugin_state.save(st)
+            plugin_state.update({"touchpad_lock": bool(locked)})
             for name in _touchpad_names():
                 _hypr_eval(
                     f'hl.device({{ name = "{_lua_escape(name)}", '
@@ -98,9 +105,7 @@ def set_touchpad_lock(locked: bool) -> dict:
         ok = _hypr_eval(lua) and ok
     if not ok:
         return {"status": "error", "message": "hyprctl rejected the touchpad change"}
-    st = plugin_state.load()
-    st["touchpad_lock"] = bool(locked)
-    plugin_state.save(st)
+    plugin_state.update({"touchpad_lock": bool(locked)})
     return {
         "status": "success",
         "touchpad_lock": bool(locked),
@@ -109,11 +114,11 @@ def set_touchpad_lock(locked: bool) -> dict:
 
 
 def _has_pipewire() -> bool:
-    return shutil.which("pactl") is not None or shutil.which("wpctl") is not None
+    return shutil.which("pactl") is not None
 
 
 def _pactl_short(kind: str) -> list[tuple[int, str]]:
-    out = run_cmd(["pactl", "list", "short", kind], timeout=2.0)
+    out = run_cmd(["pactl", "list", "short", kind], timeout=2.0, env=C_ENV)
     if not out:
         return []
     items = []
@@ -129,7 +134,7 @@ def _pactl_short(kind: str) -> list[tuple[int, str]]:
 
 def _pactl_mute(kind: str, index: int) -> bool | None:
     noun = "source" if kind == "sources" else "sink"
-    out = run_cmd(["pactl", f"get-{noun}-mute", str(index)], timeout=2.0)
+    out = run_cmd(["pactl", f"get-{noun}-mute", str(index)], timeout=2.0, env=C_ENV)
     if not out:
         return None
     match = re.search(r"mute:\s*(yes|no)", out.strip().lower())
@@ -241,21 +246,33 @@ def _read_fbswif() -> bytes | None:
 
 
 def get_flip_to_start() -> dict:
-    raw = _read_fbswif()
-    if raw is None:
+    raw = read_text(LEGION_FLIP_TO_START)
+    if raw in ("0", "1"):
+        return {"available": True, "enabled": raw == "1", "source": "legion_laptop"}
+    raw_bytes = _read_fbswif()
+    if raw_bytes is None:
         return {"available": False, "enabled": False,
-                "reason": "FBSWIF UEFI variable not present"}
-    payload = raw[4:]
-    return {
-        "available": True,
-        "enabled": len(payload) >= 1 and payload[0] == 1,
-    }
+                "reason": "Flip to Start is not exposed by firmware"}
+    payload = raw_bytes[4:]
+    return {"available": True, "enabled": len(payload) >= 1 and payload[0] == 1,
+            "source": "uefi"}
 
 
 def set_flip_to_start(enabled: bool) -> dict:
+    if read_text(LEGION_FLIP_TO_START) in ("0", "1"):
+        result = safe_write(LEGION_FLIP_TO_START, "1" if enabled else "0")
+        if result["status"] == "success":
+            if read_text(LEGION_FLIP_TO_START) != ("1" if enabled else "0"):
+                return {"status": "error", "message": "Firmware did not apply Flip to Start"}
+            result["flip_to_start"] = bool(enabled)
+            result["message"] = (
+                "Flip to Start on — opening the lid boots the laptop"
+                if enabled else "Flip to Start off"
+            )
+        return result
     raw = _read_fbswif()
     if raw is None:
-        return {"status": "error", "message": "FBSWIF UEFI variable not present"}
+        return {"status": "error", "message": "Flip to Start is not exposed by firmware"}
     attrs, payload = raw[:4], raw[4:]
     if len(payload) < 1:
         return {"status": "error", "message": "Unexpected FBSWIF layout"}
@@ -277,8 +294,10 @@ def get_input() -> dict:
         "backlight_brightness": None,
         "backlight_max": None,
     }
-    if IDEAPAD.exists():
-        info["fn_lock"] = read_text(IDEAPAD / "fn_lock") == "1"
+    fn_raw = read_text(LEGION_FN_LOCK)
+    if fn_raw is None:
+        fn_raw = read_text(IDEAPAD / "fn_lock")
+    info["fn_lock"] = fn_raw == "1"
 
     for led in Path("/sys/class/leds").glob("*"):
         name = led.name.lower()
@@ -299,14 +318,19 @@ def get_input() -> dict:
         "available": False,
         "reason": "camera_power is read-only on this firmware",
     }
+    from . import tuning
+    info["tuning"] = tuning.get_tuning()
     return info
 
 
 def set_fn_lock(enabled: bool) -> dict:
-    if not IDEAPAD.exists():
-        return {"status": "error", "message": "ideapad_acpi not found"}
-    result = safe_write(IDEAPAD / "fn_lock", "1" if enabled else "0")
+    path = LEGION_FN_LOCK if read_text(LEGION_FN_LOCK) is not None else IDEAPAD / "fn_lock"
+    if not path.is_file():
+        return {"status": "error", "message": "Fn Lock is not exposed on this machine"}
+    result = safe_write(path, "1" if enabled else "0")
     if result["status"] == "success":
+        if read_text(path) != ("1" if enabled else "0"):
+            return {"status": "error", "message": "Firmware did not apply Fn Lock"}
         result["fn_lock"] = bool(enabled)
         result["message"] = "Fn Lock on" if enabled else "Fn Lock off"
     return result

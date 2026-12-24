@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BorderSurface {
@@ -8,10 +9,10 @@ BorderSurface {
   property string label: ""
   property string value: "--"
   property string subtitle: ""
-  property color foreground: Color.foreground
+  property color foreground: Commons.Color.foreground
   property color dim: Qt.darker(foreground, 1.45)
   property color valueColor: foreground
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily: Style.font.family
 
   color: Style.hoverFillFor(foreground, foreground)

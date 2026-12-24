@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Column {
@@ -10,7 +11,7 @@ Column {
   property color foreground
   property color dim
   property color urgent
-  property color accentColor: Color.accent
+  property color accentColor: Commons.Color.accent
   property string fontFamily
   property var run
 
@@ -178,11 +179,11 @@ Column {
       Text {
         textFormat: Text.PlainText
         width: parent.width
-        text: (ppt.limit && ppt.limit.current !== undefined ? ppt.limit.current : "--")
+        text: (ppt.limit && ppt.limit.current !== null && ppt.limit.current !== undefined ? ppt.limit.current : "--")
           + " W  ·  "
-          + (ppt.limit && ppt.limit.min !== undefined ? ppt.limit.min : "--")
+          + (ppt.limit && ppt.limit.min !== null && ppt.limit.min !== undefined ? ppt.limit.min : "--")
           + "–"
-          + (ppt.limit && ppt.limit.max !== undefined ? ppt.limit.max : "--")
+          + (ppt.limit && ppt.limit.max !== null && ppt.limit.max !== undefined ? ppt.limit.max : "--")
           + " W"
         color: ppt.dim
         font.family: ppt.fontFamily
@@ -196,7 +197,7 @@ Column {
 
         PptChip {
           label: "Min"
-          watts: ppt.limit && ppt.limit.min !== undefined ? ppt.limit.min : -1
+          watts: ppt.limit && ppt.limit.min !== null && ppt.limit.min !== undefined ? ppt.limit.min : -1
           enabled: ppt.enabled
           foreground: ppt.foreground
           dim: ppt.dim
@@ -206,7 +207,7 @@ Column {
         }
         PptChip {
           label: "Stock"
-          watts: ppt.limit && ppt.limit.default_watts !== undefined ? ppt.limit.default_watts : -1
+          watts: ppt.limit && ppt.limit.default_watts !== null && ppt.limit.default_watts !== undefined ? ppt.limit.default_watts : -1
           enabled: ppt.enabled
           foreground: ppt.foreground
           dim: ppt.dim
@@ -216,7 +217,7 @@ Column {
         }
         PptChip {
           label: "Max"
-          watts: ppt.limit && ppt.limit.max !== undefined ? ppt.limit.max : -1
+          watts: ppt.limit && ppt.limit.max !== null && ppt.limit.max !== undefined ? ppt.limit.max : -1
           enabled: ppt.enabled
           foreground: ppt.foreground
           dim: ppt.dim

@@ -7,16 +7,24 @@ import stat
 import sys
 from pathlib import Path
 
-PREFIXES = (
-    "/sys/firmware/acpi/platform_profile",
-    "/sys/devices/platform/legion/",
-    "/sys/class/hwmon/",
-    "/sys/class/firmware-attributes/",
-    "/sys/class/leds/",
-    "/sys/class/backlight/",
-    "/sys/class/power_supply/",
-    "/sys/bus/pci/devices/",
-    "/sys/bus/platform/drivers/ideapad_acpi/",
+# Exact attribute allowlist. Broad /sys prefix grants (e.g. whole
+# /sys/bus/pci/devices/) would allow unrelated destructive operations such
+# as PCIe remove/reset, so authorize only the attributes the panel writes.
+LEGION_ATTRS = {
+    "fan_fullspeed", "igpumode", "gsync", "touchpad", "fn_lock",
+    "flip_to_start", "rapidcharge", "battery_conservation",
+    "cpu_oc", "gpu_oc", "cpu_longterm_powerlimit", "cpu_shortterm_powerlimit",
+    "gpu_ctgp_powerlimit", "gpu_ppab_powerlimit", "gpu_temperature_limit",
+}
+ALLOWED_PATTERNS = (
+    re.compile(r"^/sys/devices/platform/legion/platform-profile/[A-Za-z0-9_-]+/profile$"),
+    re.compile(r"^/sys/class/hwmon/hwmon\d+/pwm[12](_enable|_auto_point\d+_pwm)?$"),
+    re.compile(r"^/sys/class/firmware-attributes/[^/]+/attributes/(ppt_pl1_spl|ppt_pl2_sppt)/current_value$"),
+    re.compile(r"^/sys/class/power_supply/[^/]+/charge_control_(start|end)_threshold$"),
+    re.compile(r"^/sys/bus/platform/drivers/ideapad_acpi/VPC[^/]+/(conservation_mode|usb_charging|fn_lock)$"),
+    re.compile(r"^/sys/bus/pci/devices/[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]/power/control$"),
+    re.compile(r"^/sys/class/leds/[^/]*(ylogo|kbd_backlight)[^/]*/brightness$"),
+    re.compile(r"^/sys/class/backlight/[^/]+/brightness$"),
 )
 
 EFIVAR = "/sys/firmware/efi/efivars/FBSWIF-d743491e-f484-4952-a87d-8d5dd189b70c"
@@ -48,10 +56,48 @@ def fail(message: str) -> int:
 # allowlist), so we never trust the pre-open resolution alone.
 # ---------------------------------------------------------------------------
 
-def _matches_allowlist(path: str) -> bool:
+def _allowed_attribute(path: str, value: str | None = None) -> bool:
+    """Exact allowlist of writable attributes and permitted values."""
     if path == "/sys/firmware/acpi/platform_profile":
+        return value is None or value in {"low-power", "balanced", "performance", "max-power", "custom"}
+    if path.startswith("/sys/devices/platform/legion/platform-profile/"):
+        return (ALLOWED_PATTERNS[0].match(path) is not None
+                and (value is None or value in
+                     {"low-power", "balanced", "performance", "max-power", "custom"}))
+    if path.startswith("/sys/devices/platform/legion/"):
+        name = path.rsplit("/", 1)[-1]
+        if name not in LEGION_ATTRS or path.count("/") != 5:
+            return False
+        if value is None:
+            return True
+        if name in ("cpu_oc", "gpu_oc", "fan_fullspeed", "rapidcharge", "battery_conservation", "gsync"):
+            return value in ("0", "1")
+        if name == "igpumode":
+            return value in ("0", "1", "2")
+        return value.isdigit() and 0 <= int(value) <= 1000
+    if not any(pattern.match(path) for pattern in ALLOWED_PATTERNS):
+        return False
+    if value is None:
         return True
-    return any(path == p.rstrip("/") or path.startswith(p) for p in PREFIXES)
+    if path.endswith("/power/control"):
+        return value == "auto"
+    if path.endswith("/current_value"):
+        return value.isdigit() and 0 <= int(value) <= 1000
+    if "charge_control_" in path:
+        return value.isdigit() and 0 <= int(value) <= 100
+    if path.endswith(("/conservation_mode", "/usb_charging", "/fn_lock")):
+        return value in ("0", "1")
+    if path.startswith("/sys/class/backlight/"):
+        return value.isdigit() and 0 <= int(value) <= 100000
+    if path.endswith(("/brightness", "_enable")) or "_auto_point" in path:
+        return value.isdigit() and 0 <= int(value) <= 255
+    if path.endswith("/profile"):
+        return value in {"low-power", "balanced", "performance", "max-power", "custom"}
+    return False
+
+
+def _matches_allowlist(path: str) -> bool:
+    return _allowed_attribute(path)
 
 
 def _literal_allowed(path: str) -> bool:
@@ -168,7 +214,7 @@ def _write_text_verified(path: str, value: str) -> bool:
 def cmd_write(path: str, value: str) -> int:
     if not SAFE_VALUE.match(value):
         return fail(f"value not allowed: {value}")
-    if not _literal_allowed(path):
+    if not _literal_allowed(path) or not _allowed_attribute(path, value):
         return fail(f"path not allowed: {path}")
     fd = _open_verified(path)
     if fd is None:
@@ -182,17 +228,18 @@ def hid_node_ok(node: str) -> bool:
     base = os.path.basename(node)
     if not re.fullmatch(r"hidraw\d+", base):
         return False
-    if os.path.dirname(node) not in ("/dev",):
+    if os.path.dirname(node) != "/dev":
         return False
     try:
         with open(f"/sys/class/hidraw/{base}/device/uevent") as fh:
-            uevent = fh.read().upper()
+            uevent = fh.read()
     except OSError:
         return False
-    if "048D" not in uevent:
+    match = re.search(r"^HID_ID=\w+:([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})$",
+                      uevent, re.MULTILINE)
+    if not match or int(match.group(1), 16) != 0x048D:
         return False
-    families = {int(pid, 16) & 0xFF00 for pid in re.findall(r"C[0-9A-F]{3}", uevent)}
-    if not any(fam in families for fam in HID_PID_FAMILIES):
+    if (int(match.group(2), 16) & 0xFF00) not in HID_PID_FAMILIES:
         return False
     try:
         with open(f"/sys/class/hidraw/{base}/device/report_descriptor", "rb") as fh:
@@ -248,7 +295,7 @@ def _open_hid_verified(node: str) -> int | None:
             pass
         return None
     expected = _hid_expected_rdev(base)
-    if expected is not None and st.st_rdev != expected:
+    if expected is None or st.st_rdev != expected:
         try:
             os.close(fd)
         except OSError:
@@ -261,9 +308,10 @@ def cmd_hid_set(node: str, hexdata: str) -> int:
     import array
     import fcntl
 
-    if not SAFE_HEX.match(hexdata) or len(hexdata) > HID_REPORT_SIZE * 2:
+    if (not SAFE_HEX.match(hexdata) or len(hexdata) != HID_REPORT_SIZE * 2
+            or hexdata[:2] != "07"):
         return fail("hid data not allowed")
-    raw = bytes.fromhex(hexdata).ljust(HID_REPORT_SIZE, b"\x00")
+    raw = bytes.fromhex(hexdata)
     fd = _open_hid_verified(node)
     if fd is None:
         return fail(f"hid device not allowed: {node}")
@@ -298,9 +346,11 @@ def cmd_hid_get(node: str, report_id: int = 0x07) -> int:
 def cmd_efivar(path: str, hexdata: str) -> int:
     if path != EFIVAR:
         return fail(f"efivar not allowed: {path}")
-    if not SAFE_HEX.match(hexdata):
+    if not SAFE_HEX.match(hexdata) or len(hexdata) % 2:
         return fail("efivar data not allowed")
     data = bytes.fromhex(hexdata)
+    if len(data) < 5 or data[4] not in (0, 1):
+        return fail("efivar data not allowed")
     try:
         fd = os.open(path, os.O_WRONLY)
     except OSError as exc:
@@ -343,7 +393,12 @@ def main(argv: list[str]) -> int:
             return fail("report id not allowed")
         return cmd_hid_get(argv[2], report)
     if len(argv) >= 4 and argv[1] == "write-pairs" and len(argv) % 2 == 0:
-        for path, value in zip(argv[2::2], argv[3::2]):
+        pairs = list(zip(argv[2::2], argv[3::2]))
+        # Validate the whole transaction before changing any attribute.
+        for path, value in pairs:
+            if not SAFE_VALUE.match(value) or not _literal_allowed(path) or not _allowed_attribute(path, value):
+                return fail(f"path or value not allowed: {path}={value}")
+        for path, value in pairs:
             code = cmd_write(path, value)
             if code != 0:
                 return code

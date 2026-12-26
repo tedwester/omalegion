@@ -240,6 +240,10 @@ def _direct_get(node: str, report_id: int = 0x07) -> bytes | None:
 
 
 def _helper(args: list[str], timeout: float = 15.0) -> str | None:
+    from .sysfs import helper_available
+
+    if not helper_available():
+        return None
     try:
         result = subprocess.run(
             ["sudo", "-n", HELPER] + args,

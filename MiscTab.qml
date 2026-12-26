@@ -45,12 +45,16 @@ Column {
 
   ToggleRow {
     width: parent.width
-    title: "Passwordless hardware control"
+    title: root.system.privileged_outdated === true
+      ? "Update passwordless hardware control"
+      : "Passwordless hardware control"
     description: root.system.privileged === true
       ? "All hardware settings apply without password prompts."
-      : "One-time setup with one password prompt. Installs a restricted rule so the plugin can write its own hardware settings."
+      : (root.system.privileged_outdated === true
+        ? "An older root helper is installed with broader permissions. Tap to replace it with the current restricted helper (one password prompt)."
+        : "One-time setup with one password prompt. Installs a restricted rule so the plugin can write its own hardware settings.")
     checked: root.system.privileged === true
-    enabled: root.system.privileged !== true
+    enabled: root.system.privileged !== true || root.system.privileged_outdated === true
     foreground: root.foreground
     dim: root.dim
     accentColor: root.accentColor

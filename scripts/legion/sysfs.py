@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -14,8 +17,6 @@ def _safe_sysfs_path(path: Path | str) -> bool:
     escapes, and confined to /sys. The helper re-validates everything
     sudo-side, but the pkexec path must not be a traversal vector either.
     """
-    import os
-
     s = str(path)
     if not s or "\x00" in s:
         return False
@@ -25,18 +26,63 @@ def _safe_sysfs_path(path: Path | str) -> bool:
         return False
     return os.path.normpath(s).startswith("/sys/")
 
+
 HELPER = Path("/usr/local/bin/omalegion-write")
+BUNDLED_HELPER = Path(__file__).resolve().parent.parent / "omalegion-write"
 
 _helper_ok: bool | None = None
+_helper_outdated: bool | None = None
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _installed_helper_matches_bundled() -> bool:
+    """Verify the installed helper is root-owned, non-writable, and identical to the bundled helper."""
+    try:
+        st = os.lstat(HELPER)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    if st.st_uid != 0 or (st.st_mode & 0o022) != 0:
+        return False
+    installed_hash = _file_sha256(HELPER)
+    bundled_hash = _file_sha256(BUNDLED_HELPER)
+    return bool(installed_hash and bundled_hash and installed_hash == bundled_hash)
+
+
+def _reset_helper_cache() -> None:
+    global _helper_ok, _helper_outdated
+    _helper_ok = None
+    _helper_outdated = None
 
 
 def helper_available() -> bool:
-    global _helper_ok
+    global _helper_ok, _helper_outdated
     if _helper_ok is None:
-        _helper_ok = HELPER.is_file() and run_cmd(
-            ["sudo", "-n", str(HELPER), "--check"], timeout=5.0
-        ) is not None
+        if not os.path.lexists(HELPER):
+            _helper_ok = False
+            _helper_outdated = False
+        elif not _installed_helper_matches_bundled():
+            # Never trust an outdated or modified root helper; prompt upgrade instead.
+            _helper_ok = False
+            _helper_outdated = True
+        else:
+            _helper_outdated = False
+            _helper_ok = run_cmd(
+                ["sudo", "-n", str(HELPER), "--check"], timeout=5.0
+            ) is not None
     return bool(_helper_ok)
+
+
+def helper_outdated() -> bool:
+    helper_available()
+    return bool(_helper_outdated)
 
 
 def read_text(path: Path | str) -> str | None:
@@ -208,8 +254,7 @@ def install_privileged() -> dict:
     if result.returncode != 0:
         err = (result.stderr or "").strip().splitlines()
         return {"status": "error", "message": err[-1] if err else "Privilege setup failed"}
-    global _helper_ok
-    _helper_ok = None
+    _reset_helper_cache()
     if helper_available():
         return {"status": "success", "message": "Passwordless hardware control enabled"}
     return {"status": "error", "message": "Setup ran but the helper is not active yet"}

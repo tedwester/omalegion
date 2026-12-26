@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .sysfs import helper_available, read_text
+from .sysfs import helper_available, helper_outdated, read_text
 
 
 def _format_uptime(seconds: float) -> str:
@@ -51,6 +51,7 @@ def get_system() -> dict:
         "load_5m": None,
         "uptime_label": None,
         "privileged": helper_available(),
+        "privileged_outdated": helper_outdated(),
     }
     for key, node in (
         ("vendor", "sys_vendor"),
